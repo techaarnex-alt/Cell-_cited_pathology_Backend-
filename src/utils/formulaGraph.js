@@ -96,9 +96,15 @@ function calculateReport(report) {
         continue;
       }
       // Historical local bindings stay scoped to their booked service.
-      const candidates = report.items.filter((candidate) => row.bookedServiceId &&
-        referenceId(candidate.bookedServiceId) === referenceId(row.bookedServiceId) &&
+      const serviceId = referenceId(row.bookedServiceId);
+      const bookedRows = serviceId ? report.items.filter((candidate) =>
+        referenceId(candidate.bookedServiceId) === serviceId) : [];
+      const exact = bookedRows.filter((candidate) =>
         referenceId(binding?.parameterId) && referenceId(candidate.parameterDefId) === referenceId(binding.parameterId));
+      // A catalogue edit can replace the parameter ID while keeping the same measurement.
+      const candidates = exact.length ? exact : bookedRows.filter((candidate) =>
+        rowKey(candidate) !== key &&
+        clinicalIdentityMatches({ ...binding, sourceType: 'local' }, candidate, dependency));
       if (candidates.length !== 1) {
         dependencyIssues.push({ variable: dependency.variable, ambiguous: candidates.length > 1,
           message: candidates.length ? 'Ambiguous dependency for ' + label + '.' : 'Matching booked parameter not found for ' + label + '.' });

@@ -76,7 +76,7 @@ function unitIsCompatible(sourceUnit, dependency) {
 
 function clinicalIdentityMatches(binding, candidate, dependency = null) {
   if (!binding || binding.sourceType === 'required-measurement') return false;
-  if (!['master', 'cross-service'].includes(binding.sourceType)) return false;
+  if (!['local', 'master', 'cross-service'].includes(binding.sourceType)) return false;
   const candidateName = normalizeClinicalName(candidate.testNameSnapshot || candidate.name);
   if (!candidateName) return false;
   if (binding.variable === 'ldl' && /^(?:directldl|ldldirect)|(?:measured|direct)$/.test(candidateName)) return false;
