@@ -50,6 +50,15 @@ const paymentSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    transactionType: { type: String, enum: ['payment', 'refund'], default: 'payment', index: true },
+    // These are immutable snapshots used for doctor IP.  A negative eligible/IP
+    // amount represents a refund adjustment.
+    ipEligibleAmount: { type: Number, required: true, default: 0 },
+    ipAmount: { type: Number, required: true, default: 0 },
+    doctorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Doctor', default: null, index: true },
+    doctorRateSnapshot: { type: Number, default: null, min: 0, max: 100 },
+    ipStatus: { type: String, enum: ['eligible', 'self', 'rate_required'], default: 'rate_required' },
+    idempotencyKey: { type: String, trim: true, default: undefined },
   },
   {
     timestamps: true,
@@ -58,6 +67,8 @@ const paymentSchema = new mongoose.Schema(
 
 paymentSchema.index({ laboratoryId: 1, invoiceId: 1 });
 paymentSchema.index({ laboratoryId: 1, paidAt: -1 });
+paymentSchema.index({ laboratoryId: 1, doctorId: 1, paidAt: -1 });
+paymentSchema.index({ laboratoryId: 1, idempotencyKey: 1 }, { unique: true, sparse: true });
 
 const Payment = mongoose.model('Payment', paymentSchema);
 

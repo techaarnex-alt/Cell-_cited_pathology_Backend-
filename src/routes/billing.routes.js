@@ -7,6 +7,7 @@ const { ROLES } = require('../constants/roles');
 const {
   createInvoiceSchema,
   recordPaymentSchema,
+  recordRefundSchema,
   queryInvoiceSchema,
 } = require('../validators/billing.validator');
 
@@ -98,6 +99,11 @@ router.post(
 router.post('/invoices/:id/payments', authenticate, authorize(ROLES.ADMINISTRATOR, ROLES.BILLING, ROLES.RECEPTIONIST),
   validateRequest(recordPaymentSchema),
   billingController.recordPayment
+);
+
+router.post('/invoices/:id/refunds', authenticate, authorize(ROLES.ADMINISTRATOR, ROLES.BILLING),
+  validateRequest(recordRefundSchema),
+  billingController.recordRefund
 );
 
 /**

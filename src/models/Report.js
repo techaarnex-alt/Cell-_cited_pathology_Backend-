@@ -66,6 +66,9 @@ const reportSchema = new mongoose.Schema(
       type: doctorSnapshotSchema,
       default: () => ({ referralPercentage: 0, name: 'Self' }),
     },
+    // Lets IP reporting distinguish an intentionally saved 0% rate from a
+    // historical report where no rate snapshot was ever stored.
+    doctorRateSnapshotPresent: { type: Boolean, default: undefined },
     status: {
       type: String,
       enum: Object.values(REPORT_STATUS),

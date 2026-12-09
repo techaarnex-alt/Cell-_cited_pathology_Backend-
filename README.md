@@ -261,7 +261,28 @@ Base URL prefix: `/api/v1`
 
 ---
 
-## 8. Swagger & OpenAPI 3.0 Automation
+## 8. Doctor IP ledger
+
+Doctor IP is earned from the **actual amount collected after discount**, using the percentage saved on the booking. Each payment and refund creates an immutable, signed IP ledger entry; Self bookings are excluded. Doctor payouts are separate audited records and are never created automatically.
+
+Before enabling this feature against an existing database, run the idempotent migration once:
+
+```bash
+npm run migrate:doctor-ip
+```
+
+The migration only uses a percentage that already exists in `report.doctorSnapshot`. A historical booking that has no saved rate is marked `rate_required` and earns no IP until it is reviewed; it is never assigned the doctor's current rate.
+
+Authenticated endpoints:
+
+- `GET /api/v1/doctor-ip/summary?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&doctorId=`
+- `GET /api/v1/doctor-ip/:doctorId?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD`
+- `POST /api/v1/doctor-ip/:doctorId/payouts` (administrator or billing)
+- `POST /api/v1/invoices/:id/refunds` (administrator or billing)
+
+Payment, refund and payout writes accept an `idempotencyKey` body field (or `Idempotency-Key` header). Repeating a write with the same key returns the original ledger record.
+
+## 9. Swagger & OpenAPI 3.0 Automation
 
 Swagger documentation is fully automated. The specification is generated directly from JSDoc annotations across all route files.
 

@@ -100,7 +100,7 @@ const getCategories = async (laboratoryId) => {
       name: g.name,
       order: g.order !== undefined ? g.order : idx + 1,
       labSmartCategoryId: g.labSmartCategoryId || null,
-      catalogueTestCount: tests.length,
+      catalogueTestCount: tests.length + indCount.active,
       nestedParameterCount: paramCount,
       panelCount: panels.length,
       individualTestCount: indCount.total,
@@ -108,6 +108,32 @@ const getCategories = async (laboratoryId) => {
       isActive: g.isActive !== false,
     };
   });
+
+  // Older/imported catalogues can consist solely of standalone Test documents
+  // and have no TestGroup document yet. Keep the required catalogue tabs
+  // meaningful for those installations too.
+  REQUIRED_CATEGORIES.forEach((name, index) => {
+    if (categories.some((category) => category.name.toLowerCase() === name.toLowerCase())) return;
+    const matched = Object.entries(individualMap).find(([categoryName]) => categoryName.toLowerCase() === name.toLowerCase())?.[1]
+      || { total: 0, active: 0 };
+    categories.push({
+      _id: null,
+      id: `standard-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      name,
+      order: index + 1,
+      labSmartCategoryId: null,
+      catalogueTestCount: matched.active,
+      nestedParameterCount: 0,
+      panelCount: 0,
+      individualTestCount: matched.total,
+      individualActiveCount: matched.active,
+      isActive: true,
+    });
+  });
+
+  // `TestGroup.tests` and the standalone `tests` collection are both valid
+  // catalogue stores. The All tab must include active records from each.
+  totalCatalogueTests += individualTestCounts.reduce((sum, item) => sum + Number(item.active || 0), 0);
 
   return {
     categories,
@@ -157,6 +183,35 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
         status: t.status || 'active',
         isActive: t.isActive !== false && t.status !== 'inactive',
       });
+    });
+  });
+
+  // Also include standalone Test records. Earlier catalogue imports and the
+  // regular Test API save records here instead of embedding them in a group.
+  const standaloneFilter = buildLabFilter(laboratoryId);
+  if (!isAll) standaloneFilter.category = new RegExp(`^${categoryName.trim()}$`, 'i');
+  const standaloneTests = await Test.find(standaloneFilter)
+    .sort({ category: 1, name: 1, investigation: 1, _id: 1 })
+    .lean();
+  const existingIds = new Set(allTests.map((test) => String(test._id || test.id)));
+  standaloneTests.forEach((test) => {
+    const id = String(test._id);
+    if (existingIds.has(id)) return;
+    const category = test.category || 'Others';
+    const categoryOrder = REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === category.toLowerCase());
+    allTests.push({
+      ...test,
+      id,
+      _id: id,
+      category,
+      categoryId: null,
+      categoryOrder: categoryOrder === -1 ? 999 : categoryOrder + 1,
+      order: 0,
+      parameters: Array.isArray(test.parameters) ? test.parameters : [],
+      parameterCount: Array.isArray(test.parameters) ? test.parameters.length : 0,
+      testType: test.testType || 'single_parameter',
+      status: test.isActive === false ? 'inactive' : 'active',
+      isActive: test.isActive !== false,
     });
   });
 
@@ -246,7 +301,28 @@ const getTestById = async (laboratoryId, testId) => {
   }
 
   if (!foundTest) {
-    throw ApiError.notFound('Test not found in catalogue');
+    const standaloneFilter = buildLabFilter(laboratoryId);
+    if (mongoose.isValidObjectId(testId)) standaloneFilter._id = testId;
+    else standaloneFilter.$and = [{ $or: [
+      { name: new RegExp(`^${String(testId).trim()}$`, 'i') },
+      { investigation: new RegExp(`^${String(testId).trim()}$`, 'i') },
+      { code: new RegExp(`^${String(testId).trim()}$`, 'i') },
+    ] }];
+    const standalone = await Test.findOne(standaloneFilter).lean();
+    if (!standalone) throw ApiError.notFound('Test not found in catalogue');
+    const parameters = Array.isArray(standalone.parameters) ? standalone.parameters : [];
+    return {
+      ...standalone,
+      id: String(standalone._id),
+      _id: String(standalone._id),
+      category: standalone.category || 'Others',
+      categoryId: null,
+      categoryOrder: REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === String(standalone.category || '').toLowerCase()) + 1,
+      parameters,
+      parameterCount: parameters.length,
+      status: standalone.isActive === false ? 'inactive' : 'active',
+      isActive: standalone.isActive !== false,
+    };
   }
 
   // Populate parameter links from `tests` collection

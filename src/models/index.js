@@ -10,6 +10,7 @@ const Invoice = require('./Invoice');
 const Payment = require('./Payment');
 const Document = require('./Document');
 const AuditEvent = require('./AuditEvent');
+const DoctorPayout = require('./DoctorPayout');
 
 module.exports = {
   Laboratory,
@@ -24,4 +25,5 @@ module.exports = {
   Payment,
   Document,
   AuditEvent,
+  DoctorPayout,
 };

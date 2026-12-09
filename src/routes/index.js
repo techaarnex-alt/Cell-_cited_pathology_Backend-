@@ -19,6 +19,7 @@ router.use('/auth', authRoutes);
 router.use('/', authRoutes); // Exposes /api/v1/me
 router.use('/patients', patientRoutes);
 router.use('/doctors', doctorRoutes);
+router.use('/doctor-ip', require('./doctorIp.routes'));
 router.use('/tests', testRoutes);
 router.use('/test-groups', testGroupRoutes);
 router.use('/test-catalogue', testCatalogueRoutes);

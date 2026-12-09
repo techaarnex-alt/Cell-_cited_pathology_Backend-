@@ -6,6 +6,8 @@ const ApiError = require('../utils/ApiError');
 const ERROR_CODES = require('../constants/errorCodes');
 const { INVOICE_STATUS } = require('../constants/status');
 const { logAuditEvent } = require('./audit.service');
+const { toMinor, fromMinor } = require('../utils/money');
+const { calculateIpTransaction } = require('../utils/doctorIp');
 
 const getInvoices = async (laboratoryId, query = {}) => {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
@@ -106,7 +108,9 @@ const createInvoice = async (laboratoryId, data, actor = null, req = null) => {
   return invoice;
 };
 
-const recordPayment = async (laboratoryId, invoiceId, data, actor = null, req = null) => {
+// Retained only as a reference for older deployments; all new activity uses
+// the IP-aware append-only transaction ledger below.
+const legacyRecordPayment = async (laboratoryId, invoiceId, data, actor = null, req = null) => {
   const session = await mongoose.startSession();
   session.startTransaction();
 
@@ -212,6 +216,61 @@ const recordPayment = async (laboratoryId, invoiceId, data, actor = null, req = 
   }
 };
 
+const ipSnapshotForTransaction = (report, amountMinor, type) => {
+  return calculateIpTransaction({ doctorId: report.doctorId, rateSnapshotPresent: report.doctorRateSnapshotPresent === true,
+    rate: report.doctorSnapshot?.referralPercentage, amount: fromMinor(amountMinor), transactionType: type });
+};
+
+const recordTransaction = async (laboratoryId, invoiceId, data, type, actor = null, req = null) => {
+  const idempotencyKey = data.idempotencyKey || req?.headers['idempotency-key'];
+  if (idempotencyKey) {
+    const existing = await Payment.findOne({ laboratoryId, idempotencyKey });
+    if (existing) return { payment: existing, invoice: null, idempotent: true };
+  }
+  let amountMinor;
+  try { amountMinor = toMinor(data.amount); } catch (error) { throw ApiError.badRequest(error.message); }
+  if (amountMinor <= 0) throw ApiError.badRequest('Payment amount must be a positive number');
+  const session = await mongoose.startSession();
+  try {
+    session.startTransaction();
+    const invoice = await Invoice.findOne({ _id: invoiceId, laboratoryId }).session(session);
+    if (!invoice) throw ApiError.notFound('Invoice not found');
+    if (type === 'payment' && (invoice.status === INVOICE_STATUS.PAID || toMinor(invoice.balance || 0) <= 0)) {
+      throw new ApiError(400, 'Payment has already been collected in full for this invoice.', ERROR_CODES.OVERPAYMENT_NOT_ALLOWED);
+    }
+    if (type === 'payment' && data.discount != null) invoice.discount = Math.max(0, Number(data.discount));
+    const currentPaid = toMinor(invoice.paid || 0);
+    const netTotal = Math.max(0, toMinor(invoice.total || 0) - toMinor(invoice.discount || 0));
+    const newPaid = type === 'refund' ? currentPaid - amountMinor : currentPaid + amountMinor;
+    if (newPaid < 0) throw ApiError.badRequest('Refund exceeds collected amount for this invoice');
+    if (newPaid > netTotal) throw new ApiError(400, `Payment exceeds remaining balance of ${fromMinor(Math.max(0, netTotal - currentPaid)).toFixed(2)}`, ERROR_CODES.OVERPAYMENT_NOT_ALLOWED);
+    const report = await Report.findOne({ _id: invoice.reportId, laboratoryId }).session(session);
+    if (!report) throw ApiError.notFound('Report not found');
+    const [payment] = await Payment.create([{ laboratoryId, invoiceId: invoice._id, reportId: invoice.reportId, amount: fromMinor(amountMinor),
+      method: data.method || 'Cash', reference: data.reference?.trim() || '', notes: data.notes?.trim() || '', receivedBy: actor?._id || null, paidAt: new Date(),
+      transactionType: type, ...ipSnapshotForTransaction(report, amountMinor, type), idempotencyKey: idempotencyKey || undefined }], { session });
+    invoice.paid = fromMinor(newPaid);
+    invoice.balance = fromMinor(Math.max(0, netTotal - newPaid));
+    invoice.status = invoice.balance === 0 ? INVOICE_STATUS.PAID : invoice.paid > 0 ? INVOICE_STATUS.PARTIAL : INVOICE_STATUS.PENDING;
+    await invoice.save({ session });
+    await Report.updateOne({ _id: invoice.reportId, laboratoryId }, { $set: { paid: invoice.paid, discount: invoice.discount, paymentMethod: payment.method } }, { session });
+    await logAuditEvent({ laboratoryId, actorId: actor?._id, actorRole: actor?.role, entityType: 'Payment', entityId: payment._id,
+      action: type === 'refund' ? 'REFUND_RECORDED' : 'PAYMENT_RECORDED', afterJson: payment.toObject(), req, session });
+    await session.commitTransaction();
+    return { payment, invoice: { id: invoice._id, invoiceNumber: invoice.invoiceNumber, total: invoice.total, paid: invoice.paid, balance: invoice.balance, status: invoice.status }, idempotent: false };
+  } catch (error) {
+    await session.abortTransaction();
+    if (error?.code === 11000 && idempotencyKey) {
+      const existing = await Payment.findOne({ laboratoryId, idempotencyKey });
+      if (existing) return { payment: existing, invoice: null, idempotent: true };
+    }
+    throw error;
+  } finally { session.endSession(); }
+};
+
+const recordPayment = (laboratoryId, invoiceId, data, actor = null, req = null) => recordTransaction(laboratoryId, invoiceId, data, 'payment', actor, req);
+const recordRefund = (laboratoryId, invoiceId, data, actor = null, req = null) => recordTransaction(laboratoryId, invoiceId, data, 'refund', actor, req);
+
 const getBillingSummary = async (laboratoryId, options = {}) => {
   const matchFilter = { laboratoryId: new mongoose.Types.ObjectId(String(laboratoryId)) };
 
@@ -263,5 +322,6 @@ module.exports = {
   getInvoices,
   createInvoice,
   recordPayment,
+  recordRefund,
   getBillingSummary,
 };

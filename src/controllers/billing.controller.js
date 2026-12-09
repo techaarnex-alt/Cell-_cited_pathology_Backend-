@@ -22,7 +22,12 @@ const recordPayment = catchAsync(async (req, res) => {
     req.user,
     req
   );
-  return sendSuccess(res, 201, 'Payment recorded successfully', result);
+  return sendSuccess(res, result.idempotent ? 200 : 201, result.idempotent ? 'Existing payment returned' : 'Payment recorded successfully', result);
+});
+
+const recordRefund = catchAsync(async (req, res) => {
+  const result = await billingService.recordRefund(req.laboratoryId, req.params.id, req.body, req.user, req);
+  return sendSuccess(res, result.idempotent ? 200 : 201, result.idempotent ? 'Existing refund returned' : 'Refund recorded successfully', result);
 });
 
 const getBillingSummary = catchAsync(async (req, res) => {
@@ -34,5 +39,6 @@ module.exports = {
   getInvoices,
   createInvoice,
   recordPayment,
+  recordRefund,
   getBillingSummary,
 };

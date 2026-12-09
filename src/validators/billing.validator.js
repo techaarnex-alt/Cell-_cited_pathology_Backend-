@@ -18,6 +18,15 @@ const recordPaymentSchema = Joi.object({
   reference: Joi.string().trim().allow('').default(''),
   notes: Joi.string().trim().allow('').default(''),
   discount: Joi.number().min(0).default(0),
+  idempotencyKey: Joi.string().trim().min(8).max(120),
+});
+
+const recordRefundSchema = Joi.object({
+  amount: Joi.number().greater(0).precision(2).required(),
+  method: Joi.string().valid(...Object.values(PAYMENT_METHODS)).default(PAYMENT_METHODS.CASH),
+  reference: Joi.string().trim().allow('').default(''),
+  notes: Joi.string().trim().allow('').default(''),
+  idempotencyKey: Joi.string().trim().min(8).max(120),
 });
 
 const queryInvoiceSchema = Joi.object({
@@ -31,5 +40,6 @@ const queryInvoiceSchema = Joi.object({
 module.exports = {
   createInvoiceSchema,
   recordPaymentSchema,
+  recordRefundSchema,
   queryInvoiceSchema,
 };

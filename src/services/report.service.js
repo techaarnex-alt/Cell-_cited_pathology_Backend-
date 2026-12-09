@@ -582,6 +582,7 @@ const createReport = async (laboratoryId, data, actor = null, req = null, parent
             specialty: doctor ? doctor.specialty : '',
             referralPercentage: doctor ? doctor.referralPercentage : 0,
           },
+          doctorRateSnapshotPresent: Boolean(doctor),
           sampleType,
           registeredOn,
           collectedOn,
@@ -894,10 +895,12 @@ const updateReport = async (laboratoryId, id, data, actor = null, req = null) =>
           specialty: doctor.specialty || '',
           referralPercentage: doctor.referralPercentage || 0,
         };
+        report.doctorRateSnapshotPresent = true;
       }
     } else if (!data.doctorId || data.doctorId === 'Self') {
       report.doctorId = null;
       report.doctorSnapshot = { name: 'Self', referralPercentage: 0 };
+      report.doctorRateSnapshotPresent = false;
     }
   }
 
