@@ -31,14 +31,81 @@ const buildLabFilter = (laboratoryId, extra = {}) => {
   return filter;
 };
 
+const buildGroupParameterIndex = (groups = []) => {
+  const index = new Map();
+  groups.forEach((group) => {
+    (group.tests || []).forEach((service) => {
+      (service.parameters || []).forEach((parameter) => {
+        const testId = referenceId(parameter.testId);
+        if (!testId) return;
+        const entries = index.get(testId) || [];
+        entries.push({ group, service, parameter });
+        index.set(testId, entries);
+      });
+    });
+  });
+  return index;
+};
+
+const linkedParametersFor = (testId, parameterIndex) => {
+  const seen = new Set();
+  return (parameterIndex.get(String(testId)) || []).filter(({ parameter }) => {
+    // The same master test can be repeated across profiles and panels. The
+    // master catalogue exposes it once, so retain its first parameter link.
+    const key = String(referenceId(parameter.testId) || parameter._id || parameter.id);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+const enrichCatalogueTest = (test, parameterIndex) => {
+  const links = linkedParametersFor(test._id, parameterIndex);
+  const preferred = links.find(({ service }) => service.shortName) || links[0];
+  const parameters = links.map(({ parameter, service }, index) => ({
+    ...parameter,
+    id: String(parameter.id || parameter._id || index + 1),
+    _id: String(parameter._id || parameter.id || index + 1),
+    testId: referenceId(parameter.testId) || String(test._id),
+    name: parameter.name || test.name,
+    order: parameter.order !== undefined ? parameter.order : index + 1,
+    unit: parameter.unit || test.unit || '',
+    referenceRange: parameter.referenceRange || test.referenceRange || '',
+    rate: parameter.rate !== undefined ? parameter.rate : test.rate || 0,
+    parentTestName: service.name || '',
+  }));
+
+  return {
+    ...test,
+    shortName: test.shortName || preferred?.service?.shortName || '',
+    unit: test.unit || preferred?.parameter?.unit || '',
+    referenceRange: test.referenceRange || preferred?.parameter?.referenceRange || '',
+    rate: Number(test.rate || preferred?.service?.rate || preferred?.parameter?.rate || 0),
+    testType: test.testType || (parameters.length > 1 ? 'multi_parameter' : 'single_parameter'),
+    parameters,
+    parameterCount: parameters.length,
+  };
+};
+
 /**
  * Get all 10 categories with dynamic counts
- * Clearly distinguishing individual parameter counts from grouped catalogue test counts
+ * Catalogue tests come only from the master `tests` collection. Test groups are
+ * used solely to define the ten category tabs and their display order.
  */
 const getCategories = async (laboratoryId) => {
   const groups = await TestGroup.find(buildLabFilter(laboratoryId))
     .sort({ order: 1, name: 1 })
     .lean();
+  const parameterIndex = buildGroupParameterIndex(groups);
+  const masterTests = await Test.find(buildLabFilter(laboratoryId)).select('_id category').lean();
+  const parameterCountsByCategory = new Map();
+  masterTests.forEach((test) => {
+    const category = String(test.category || 'Others').toLowerCase();
+    parameterCountsByCategory.set(
+      category,
+      (parameterCountsByCategory.get(category) || 0) + linkedParametersFor(test._id, parameterIndex).length,
+    );
+  });
 
   // Also count individual tests from 'tests' collection by category
   const individualTestCounts = await Test.aggregate([
@@ -80,17 +147,11 @@ const getCategories = async (laboratoryId) => {
     const tests = Array.isArray(g.tests) ? g.tests : [];
     const panels = Array.isArray(g.panels) ? g.panels : [];
     
-    let paramCount = 0;
-    tests.forEach((t) => {
-      if (t && Array.isArray(t.parameters)) {
-        paramCount += t.parameters.length;
-      }
-    });
-
     const indCount = individualMap[g.name] || { total: 0, active: 0 };
+    const parameterCount = parameterCountsByCategory.get(String(g.name || '').toLowerCase()) || 0;
 
-    totalCatalogueTests += tests.length;
-    totalNestedParameters += paramCount;
+    totalCatalogueTests += indCount.total;
+    totalNestedParameters += parameterCount;
     totalPanels += panels.length;
     totalIndividualTests += indCount.total;
 
@@ -100,8 +161,8 @@ const getCategories = async (laboratoryId) => {
       name: g.name,
       order: g.order !== undefined ? g.order : idx + 1,
       labSmartCategoryId: g.labSmartCategoryId || null,
-      catalogueTestCount: tests.length + indCount.active,
-      nestedParameterCount: paramCount,
+      catalogueTestCount: indCount.total,
+      nestedParameterCount: parameterCount,
       panelCount: panels.length,
       individualTestCount: indCount.total,
       individualActiveCount: indCount.active,
@@ -123,17 +184,13 @@ const getCategories = async (laboratoryId) => {
       order: index + 1,
       labSmartCategoryId: null,
       catalogueTestCount: matched.active,
-      nestedParameterCount: 0,
+      nestedParameterCount: parameterCountsByCategory.get(name.toLowerCase()) || 0,
       panelCount: 0,
       individualTestCount: matched.total,
       individualActiveCount: matched.active,
       isActive: true,
     });
   });
-
-  // `TestGroup.tests` and the standalone `tests` collection are both valid
-  // catalogue stores. The All tab must include active records from each.
-  totalCatalogueTests += individualTestCounts.reduce((sum, item) => sum + Number(item.active || 0), 0);
 
   return {
     categories,
@@ -165,54 +222,30 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
   const groups = await TestGroup.find(groupFilter)
     .sort({ order: 1, name: 1 })
     .lean();
+  const parameterIndex = buildGroupParameterIndex(groups);
 
-  let allTests = [];
-
-  groups.forEach((group) => {
-    const tests = Array.isArray(group.tests) ? group.tests : [];
-    tests.forEach((t) => {
-      if (!t) return;
-      allTests.push({
-        ...t,
-        id: String(t.id || t._id || ''),
-        _id: String(t._id || t.id || ''),
-        category: group.name,
-        categoryId: String(group._id),
-        categoryOrder: group.order || 0,
-        parameterCount: Array.isArray(t.parameters) ? t.parameters.length : 0,
-        status: t.status || 'active',
-        isActive: t.isActive !== false && t.status !== 'inactive',
-      });
-    });
-  });
-
-  // Also include standalone Test records. Earlier catalogue imports and the
-  // regular Test API save records here instead of embedding them in a group.
-  const standaloneFilter = buildLabFilter(laboratoryId);
-  if (!isAll) standaloneFilter.category = new RegExp(`^${categoryName.trim()}$`, 'i');
-  const standaloneTests = await Test.find(standaloneFilter)
+  const testFilter = buildLabFilter(laboratoryId);
+  if (!isAll) testFilter.category = new RegExp(`^${categoryName.trim()}$`, 'i');
+  const catalogueTests = await Test.find(testFilter)
     .sort({ category: 1, name: 1, investigation: 1, _id: 1 })
     .lean();
-  const existingIds = new Set(allTests.map((test) => String(test._id || test.id)));
-  standaloneTests.forEach((test) => {
+  const groupOrder = new Map(groups.map((group) => [String(group.name || '').toLowerCase(), group.order || 0]));
+  let allTests = catalogueTests.map((test) => {
+    const enriched = enrichCatalogueTest(test, parameterIndex);
     const id = String(test._id);
-    if (existingIds.has(id)) return;
-    const category = test.category || 'Others';
-    const categoryOrder = REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === category.toLowerCase());
-    allTests.push({
-      ...test,
+    const category = enriched.category || 'Others';
+    const fallbackOrder = REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === category.toLowerCase());
+    return {
+      ...enriched,
       id,
       _id: id,
       category,
       categoryId: null,
-      categoryOrder: categoryOrder === -1 ? 999 : categoryOrder + 1,
-      order: 0,
-      parameters: Array.isArray(test.parameters) ? test.parameters : [],
-      parameterCount: Array.isArray(test.parameters) ? test.parameters.length : 0,
-      testType: test.testType || 'single_parameter',
-      status: test.isActive === false ? 'inactive' : 'active',
-      isActive: test.isActive !== false,
-    });
+      categoryOrder: groupOrder.get(String(category).toLowerCase()) || (fallbackOrder === -1 ? 999 : fallbackOrder + 1),
+      order: enriched.sortOrder || enriched.order || 0,
+      status: enriched.isActive === false ? 'inactive' : 'active',
+      isActive: enriched.isActive !== false,
+    };
   });
 
   // Filter by search
@@ -221,6 +254,8 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
       const name = (t.name || '').toLowerCase();
       const shortName = (t.shortName || '').toLowerCase();
       const code = (t.code || '').toLowerCase();
+      const testCode = (t.testCode || '').toLowerCase();
+      const investigation = (t.investigation || '').toLowerCase();
       const cat = (t.category || '').toLowerCase();
       const unit = (t.unit || '').toLowerCase();
       const paramMatches = Array.isArray(t.parameters) && t.parameters.some((p) =>
@@ -231,6 +266,8 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
         name.includes(search) ||
         shortName.includes(search) ||
         code.includes(search) ||
+        testCode.includes(search) ||
+        investigation.includes(search) ||
         cat.includes(search) ||
         unit.includes(search) ||
         paramMatches
@@ -310,18 +347,17 @@ const getTestById = async (laboratoryId, testId) => {
     ] }];
     const standalone = await Test.findOne(standaloneFilter).lean();
     if (!standalone) throw ApiError.notFound('Test not found in catalogue');
-    const parameters = Array.isArray(standalone.parameters) ? standalone.parameters : [];
+    const parameterIndex = buildGroupParameterIndex(groups);
+    const enriched = enrichCatalogueTest(standalone, parameterIndex);
     return {
-      ...standalone,
+      ...enriched,
       id: String(standalone._id),
       _id: String(standalone._id),
       category: standalone.category || 'Others',
       categoryId: null,
       categoryOrder: REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === String(standalone.category || '').toLowerCase()) + 1,
-      parameters,
-      parameterCount: parameters.length,
-      status: standalone.isActive === false ? 'inactive' : 'active',
-      isActive: standalone.isActive !== false,
+      status: enriched.isActive === false ? 'inactive' : 'active',
+      isActive: enriched.isActive !== false,
     };
   }
 
