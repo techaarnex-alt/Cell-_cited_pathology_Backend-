@@ -323,10 +323,10 @@ cd Cell_cited_Backend
 npm install
 ```
 
-### Seed Default Database Records
-Seeds the default laboratory, administrator account (`admin` / `CCPL@2026`), pathologist, default referring doctors, and curated test catalogue:
+### Development-only manual seeding
+Seeding never runs during server startup and is blocked in production. To seed a disposable development database explicitly:
 ```bash
-npm run seed
+npm run seed:dev
 ```
 
 ### Generate Swagger Documentation
@@ -355,7 +355,7 @@ npm test
 ```
 
 ### Test Suite Coverage:
-- ✓ MongoDB Atlas connection pooling & database seeding
+- ✓ MongoDB Atlas connection pooling
 - ✓ Health check & uptime statistics
 - ✓ OpenAPI 3.0 JSON specification generation
 - ✓ JWT authentication (login, invalid password rejection, `/me` profile)

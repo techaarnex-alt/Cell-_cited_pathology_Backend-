@@ -5,6 +5,7 @@ const Doctor = require('../models/Doctor');
 const Test = require('../models/Test');
 const TestGroup = require('../models/TestGroup');
 const { ROLES } = require('../constants/roles');
+const env = require('../config/env');
 const logger = require('./logger');
 
 const DEFAULT_DOCTORS = [
@@ -16,7 +17,14 @@ const DEFAULT_DOCTORS = [
 const CURATED_TESTS = [];
 const CURATED_GROUPS = [];
 
-const seedInitialData = async () => {
+const seedInitialData = async ({ manual = false } = {}) => {
+  if (env.NODE_ENV === 'production') {
+    throw new Error('Database seeding is disabled in production.');
+  }
+  if (!manual) {
+    throw new Error('Database seeding must be run explicitly with npm run seed:dev.');
+  }
+
   try {
     let lab = await Laboratory.findOne({ code: 'CCPL' });
     if (!lab) {
@@ -109,6 +117,7 @@ const seedInitialData = async () => {
     return lab;
   } catch (error) {
     logger.error('[Seeder] Error during seeding:', error);
+    throw error;
   }
 };
 

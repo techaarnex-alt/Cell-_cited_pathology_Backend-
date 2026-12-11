@@ -8,10 +8,12 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "swagger": "node scripts/generateSwagger.js",
+    "seed:dev": "node scripts/seedDevelopment.js",
     "migrate:doctor-ip": "node scripts/migrateDoctorIp.js",
     "restore:catalogue": "node scripts/restoreCatalogueExport.js",
     "test": "node tests/runner.js",
-    "test:doctor-ip": "node tests/doctor-ip.unit.test.js"
+    "test:doctor-ip": "node tests/doctor-ip.unit.test.js",
+    "test:catalogue": "node tests/test-catalogue.retrieval.unit.test.js"
   },
   "keywords": [
     "pathology",

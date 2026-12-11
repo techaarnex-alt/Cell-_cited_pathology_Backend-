@@ -2,7 +2,6 @@ const request = require('supertest');
 const assert = require('assert');
 const app = require('../src/app');
 const { connectDB, disconnectDB } = require('../src/config/db');
-const { seedInitialData } = require('../src/utils/seeder');
 
 const runTests = async () => {
   console.log('\n======================================================');
@@ -38,10 +37,9 @@ const runTests = async () => {
   };
 
   try {
-    // 1. Database Connection & Seeding
-    await test('1. MongoDB Atlas Connection & Seeding', async () => {
+    // 1. Database Connection (fixtures must be created explicitly in development)
+    await test('1. MongoDB Atlas Connection', async () => {
       await connectDB();
-      await seedInitialData();
     });
 
     // 2. Health Endpoint

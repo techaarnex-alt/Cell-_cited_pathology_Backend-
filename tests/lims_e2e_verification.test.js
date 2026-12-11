@@ -20,7 +20,6 @@ const Report = require('../src/models/Report');
 const Invoice = require('../src/models/Invoice');
 const reportService = require('../src/services/report.service');
 const billingService = require('../src/services/billing.service');
-const { seedInitialData } = require('../src/utils/seeder');
 
 const runLimsTests = async () => {
   console.log('\n===============================================================');
@@ -47,11 +46,10 @@ const runLimsTests = async () => {
 
   try {
     // 0. Setup Connection & Lab Context
-    console.log('[Setup] Connecting to MongoDB and ensuring seed data...');
+    console.log('[Setup] Connecting to MongoDB; seed data is never created by this test suite.');
     await connectDB();
-    await seedInitialData();
 
-    // Fetch primary laboratory and seed context
+    // Fetch pre-existing laboratory context
     const allCount = await TestGroup.countDocuments({});
     console.log(`[Setup] Total testgroups in DB: ${allCount}`);
     const labGroup = await TestGroup.findOne({ isActive: { $ne: false } }) || await TestGroup.findOne({});

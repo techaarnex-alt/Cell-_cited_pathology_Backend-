@@ -31,174 +31,144 @@ const buildLabFilter = (laboratoryId, extra = {}) => {
   return filter;
 };
 
-const buildGroupParameterIndex = (groups = []) => {
-  const index = new Map();
-  groups.forEach((group) => {
-    (group.tests || []).forEach((service) => {
-      (service.parameters || []).forEach((parameter) => {
-        const testId = referenceId(parameter.testId);
-        if (!testId) return;
-        const entries = index.get(testId) || [];
-        entries.push({ group, service, parameter });
-        index.set(testId, entries);
-      });
-    });
-  });
-  return index;
+const normaliseCategory = (value) => String(value || 'Others').trim().toLowerCase();
+const sourceId = (record) => String(record?.id || record?._id || '');
+const isScopedRecord = (record, laboratoryId) => !laboratoryId ||
+  !record?.laboratoryId || String(record.laboratoryId) === String(laboratoryId);
+
+const categoryOrderFor = (category, groups) => {
+  const group = groups.find((item) => normaliseCategory(item.name) === normaliseCategory(category));
+  if (group && group.order !== undefined) return Number(group.order);
+  const fallback = REQUIRED_CATEGORIES.findIndex((name) => normaliseCategory(name) === normaliseCategory(category));
+  return fallback === -1 ? 999 : fallback + 1;
 };
 
-const linkedParametersFor = (testId, parameterIndex) => {
+const nestedCatalogueTests = (groups, laboratoryId) => {
+  const tests = [];
   const seen = new Set();
-  return (parameterIndex.get(String(testId)) || []).filter(({ parameter }) => {
-    // The same master test can be repeated across profiles and panels. The
-    // master catalogue exposes it once, so retain its first parameter link.
-    const key = String(referenceId(parameter.testId) || parameter._id || parameter.id);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+
+  groups
+    .filter((group) => isScopedRecord(group, laboratoryId))
+    .sort((left, right) => Number(Boolean(right.laboratoryId)) - Number(Boolean(left.laboratoryId)))
+    .forEach((group) => {
+      const addEmbeddedRecord = (test, index, source) => {
+        if (!test) return;
+        const id = sourceId(test);
+        const key = id ? `${source}:${id}` : `${source}:${String(group._id)}:${normaliseCategory(test.name)}:${index}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+
+        const parameters = Array.isArray(test.parameters) ? test.parameters : [];
+        tests.push({
+          ...test,
+          id: id || key,
+          _id: String(test._id || test.id || key),
+          category: group.name,
+          categoryId: String(group._id),
+          categoryOrder: categoryOrderFor(group.name, groups),
+          order: test.order !== undefined ? Number(test.order) : index + 1,
+          testType: source === 'panel' ? 'panel' : (test.testType || (parameters.length > 1 ? 'multi_parameter' : 'single_parameter')),
+          status: test.status || (test.isActive === false ? 'inactive' : 'active'),
+          isActive: test.isActive !== false && test.status !== 'inactive',
+          parameters,
+          parameterCount: parameters.length,
+          catalogueSource: source,
+        });
+      };
+
+      (group.tests || []).forEach((test, index) => addEmbeddedRecord(test, index, 'nested'));
+      (group.panels || []).forEach((panel, index) => addEmbeddedRecord(panel, index, 'panel'));
+    });
+
+  return tests;
 };
 
-const enrichCatalogueTest = (test, parameterIndex) => {
-  const links = linkedParametersFor(test._id, parameterIndex);
-  const preferred = links.find(({ service }) => service.shortName) || links[0];
-  const parameters = links.map(({ parameter, service }, index) => ({
-    ...parameter,
-    id: String(parameter.id || parameter._id || index + 1),
-    _id: String(parameter._id || parameter.id || index + 1),
-    testId: referenceId(parameter.testId) || String(test._id),
-    name: parameter.name || test.name,
-    order: parameter.order !== undefined ? parameter.order : index + 1,
-    unit: parameter.unit || test.unit || '',
-    referenceRange: parameter.referenceRange || test.referenceRange || '',
-    rate: parameter.rate !== undefined ? parameter.rate : test.rate || 0,
-    parentTestName: service.name || '',
-  }));
+const standaloneCatalogueTests = (records, groups, nestedIds) => {
+  const seen = new Set();
+  return records.reduce((tests, test, index) => {
+    const id = String(test._id || test.id || '');
+    if (!id || nestedIds.has(id) || seen.has(id)) return tests;
+    seen.add(id);
 
-  return {
-    ...test,
-    shortName: test.shortName || preferred?.service?.shortName || '',
-    unit: test.unit || preferred?.parameter?.unit || '',
-    referenceRange: test.referenceRange || preferred?.parameter?.referenceRange || '',
-    rate: Number(test.rate || preferred?.service?.rate || preferred?.parameter?.rate || 0),
-    testType: test.testType || (parameters.length > 1 ? 'multi_parameter' : 'single_parameter'),
-    parameters,
-    parameterCount: parameters.length,
-  };
+    // A standalone Test document is already a bookable record. Do not invent
+    // parameter documents for it: only return parameter data that exists in
+    // MongoDB so IDs and formulas remain source-of-truth values.
+    const parameters = Array.isArray(test.parameters) ? test.parameters : [];
+    const category = test.category || 'Others';
+    tests.push({
+      ...test,
+      id,
+      _id: id,
+      category,
+      categoryId: null,
+      categoryOrder: categoryOrderFor(category, groups),
+      order: test.sortOrder !== undefined ? Number(test.sortOrder) : (test.order !== undefined ? Number(test.order) : index + 1),
+      testType: test.testType || (parameters.length > 1 ? 'multi_parameter' : 'single_parameter'),
+      status: test.status || (test.isActive === false ? 'inactive' : 'active'),
+      isActive: test.isActive !== false && test.status !== 'inactive',
+      parameters,
+      parameterCount: parameters.length,
+      catalogueSource: 'standalone',
+    });
+    return tests;
+  }, []);
+};
+
+const catalogueRows = (groups, standaloneTests, laboratoryId) => {
+  const nested = nestedCatalogueTests(groups, laboratoryId);
+  const nestedIds = new Set(nested.map((test) => test.id));
+  return [...nested, ...standaloneCatalogueTests(standaloneTests, groups, nestedIds)];
 };
 
 /**
- * Get all 10 categories with dynamic counts
- * Catalogue tests come only from the master `tests` collection. Test groups are
- * used solely to define the ten category tabs and their display order.
+ * Get category counts from both standalone tests and embedded services.
+ * Embedded services remain authoritative for their own IDs and parameters.
  */
 const getCategories = async (laboratoryId) => {
-  const groups = await TestGroup.find(buildLabFilter(laboratoryId))
-    .sort({ order: 1, name: 1 })
-    .lean();
-  const parameterIndex = buildGroupParameterIndex(groups);
-  const masterTests = await Test.find(buildLabFilter(laboratoryId)).select('_id category').lean();
-  const parameterCountsByCategory = new Map();
-  masterTests.forEach((test) => {
-    const category = String(test.category || 'Others').toLowerCase();
-    parameterCountsByCategory.set(
-      category,
-      (parameterCountsByCategory.get(category) || 0) + linkedParametersFor(test._id, parameterIndex).length,
-    );
-  });
-
-  // Also count individual tests from 'tests' collection by category
-  const individualTestCounts = await Test.aggregate([
-    {
-      $match: {
-        ...(laboratoryId ? {
-          $or: [
-            { laboratoryId },
-            { laboratoryId: null },
-            { laboratoryId: { $exists: false } },
-          ],
-        } : {}),
-      },
-    },
-    {
-      $group: {
-        _id: '$category',
-        total: { $sum: 1 },
-        active: {
-          $sum: {
-            $cond: [{ $ne: ['$isActive', false] }, 1, 0],
-          },
-        },
-      },
-    },
+  const [groups, standaloneTests] = await Promise.all([
+    TestGroup.find(buildLabFilter(laboratoryId)).sort({ order: 1, name: 1 }).lean(),
+    Test.find(buildLabFilter(laboratoryId)).sort({ category: 1, name: 1, investigation: 1, _id: 1 }).lean(),
   ]);
+  const rows = catalogueRows(groups, standaloneTests, laboratoryId);
+  const categoryNames = new Map();
+  groups.forEach((group) => categoryNames.set(normaliseCategory(group.name), group.name));
+  standaloneTests.forEach((test) => categoryNames.set(normaliseCategory(test.category), test.category || 'Others'));
+  REQUIRED_CATEGORIES.forEach((name) => categoryNames.set(normaliseCategory(name), categoryNames.get(normaliseCategory(name)) || name));
 
-  const individualMap = {};
-  individualTestCounts.forEach((item) => {
-    if (item._id) individualMap[item._id] = item;
-  });
-
-  let totalCatalogueTests = 0;
-  let totalNestedParameters = 0;
-  let totalPanels = 0;
-  let totalIndividualTests = 0;
-
-  const categories = groups.map((g, idx) => {
-    const tests = Array.isArray(g.tests) ? g.tests : [];
-    const panels = Array.isArray(g.panels) ? g.panels : [];
-    
-    const indCount = individualMap[g.name] || { total: 0, active: 0 };
-    const parameterCount = parameterCountsByCategory.get(String(g.name || '').toLowerCase()) || 0;
-
-    totalCatalogueTests += indCount.total;
-    totalNestedParameters += parameterCount;
-    totalPanels += panels.length;
-    totalIndividualTests += indCount.total;
-
+  const categories = [...categoryNames.entries()].map(([key, name], index) => {
+    const group = groups.find((item) => normaliseCategory(item.name) === key) || null;
+    const categoryRows = rows.filter((row) => normaliseCategory(row.category) === key);
+    const nestedRows = categoryRows.filter((row) => row.catalogueSource === 'nested');
+    const panelRows = categoryRows.filter((row) => row.catalogueSource === 'panel');
+    const individualRows = categoryRows.filter((row) => row.catalogueSource === 'standalone');
     return {
-      _id: g._id,
-      id: String(g._id),
-      name: g.name,
-      order: g.order !== undefined ? g.order : idx + 1,
-      labSmartCategoryId: g.labSmartCategoryId || null,
-      catalogueTestCount: indCount.total,
-      nestedParameterCount: parameterCount,
-      panelCount: panels.length,
-      individualTestCount: indCount.total,
-      individualActiveCount: indCount.active,
-      isActive: g.isActive !== false,
-    };
-  });
-
-  // Older/imported catalogues can consist solely of standalone Test documents
-  // and have no TestGroup document yet. Keep the required catalogue tabs
-  // meaningful for those installations too.
-  REQUIRED_CATEGORIES.forEach((name, index) => {
-    if (categories.some((category) => category.name.toLowerCase() === name.toLowerCase())) return;
-    const matched = Object.entries(individualMap).find(([categoryName]) => categoryName.toLowerCase() === name.toLowerCase())?.[1]
-      || { total: 0, active: 0 };
-    categories.push({
-      _id: null,
-      id: `standard-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      _id: group?._id || null,
+      id: group ? String(group._id) : `standard-${key.replace(/[^a-z0-9]+/g, '-')}`,
       name,
-      order: index + 1,
-      labSmartCategoryId: null,
-      catalogueTestCount: matched.active,
-      nestedParameterCount: parameterCountsByCategory.get(name.toLowerCase()) || 0,
-      panelCount: 0,
-      individualTestCount: matched.total,
-      individualActiveCount: matched.active,
-      isActive: true,
-    });
-  });
+      order: categoryOrderFor(name, groups) || index + 1,
+      labSmartCategoryId: group?.labSmartCategoryId || null,
+      catalogueTestCount: nestedRows.length + individualRows.length,
+      nestedTestCount: nestedRows.length,
+      nestedParameterCount: [...nestedRows, ...panelRows].reduce((sum, row) => sum + row.parameterCount, 0),
+      panelCount: panelRows.length,
+      individualTestCount: individualRows.length,
+      individualActiveCount: individualRows.filter((row) => row.isActive).length,
+      isActive: group ? group.isActive !== false : true,
+    };
+  }).sort((left, right) => left.order - right.order || left.name.localeCompare(right.name));
+
+  const nestedRows = rows.filter((row) => row.catalogueSource === 'nested');
+  const panelRows = rows.filter((row) => row.catalogueSource === 'panel');
+  const individualRows = rows.filter((row) => row.catalogueSource === 'standalone');
 
   return {
     categories,
     totals: {
-      catalogueTests: totalCatalogueTests,
-      nestedParameters: totalNestedParameters,
-      panels: totalPanels,
-      individualTests: totalIndividualTests,
+      catalogueTests: nestedRows.length + individualRows.length,
+      nestedTests: nestedRows.length,
+      nestedParameters: [...nestedRows, ...panelRows].reduce((sum, row) => sum + row.parameterCount, 0),
+      panels: panelRows.length,
+      individualTests: individualRows.length,
     },
   };
 };
@@ -214,39 +184,15 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
   const statusFilter = (query.status || '').trim().toLowerCase();
 
   const isAll = !categoryName || categoryName === 'All';
-  const groupFilter = buildLabFilter(laboratoryId);
+  const [groups, standaloneTests] = await Promise.all([
+    TestGroup.find(buildLabFilter(laboratoryId)).sort({ order: 1, name: 1 }).lean(),
+    Test.find(buildLabFilter(laboratoryId)).sort({ category: 1, name: 1, investigation: 1, _id: 1 }).lean(),
+  ]);
+  let allTests = catalogueRows(groups, standaloneTests, laboratoryId);
   if (!isAll) {
-    groupFilter.name = new RegExp(`^${categoryName.trim()}$`, 'i');
+    const categoryKey = normaliseCategory(categoryName);
+    allTests = allTests.filter((test) => normaliseCategory(test.category) === categoryKey);
   }
-
-  const groups = await TestGroup.find(groupFilter)
-    .sort({ order: 1, name: 1 })
-    .lean();
-  const parameterIndex = buildGroupParameterIndex(groups);
-
-  const testFilter = buildLabFilter(laboratoryId);
-  if (!isAll) testFilter.category = new RegExp(`^${categoryName.trim()}$`, 'i');
-  const catalogueTests = await Test.find(testFilter)
-    .sort({ category: 1, name: 1, investigation: 1, _id: 1 })
-    .lean();
-  const groupOrder = new Map(groups.map((group) => [String(group.name || '').toLowerCase(), group.order || 0]));
-  let allTests = catalogueTests.map((test) => {
-    const enriched = enrichCatalogueTest(test, parameterIndex);
-    const id = String(test._id);
-    const category = enriched.category || 'Others';
-    const fallbackOrder = REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === category.toLowerCase());
-    return {
-      ...enriched,
-      id,
-      _id: id,
-      category,
-      categoryId: null,
-      categoryOrder: groupOrder.get(String(category).toLowerCase()) || (fallbackOrder === -1 ? 999 : fallbackOrder + 1),
-      order: enriched.sortOrder || enriched.order || 0,
-      status: enriched.isActive === false ? 'inactive' : 'active',
-      isActive: enriched.isActive !== false,
-    };
-  });
 
   // Filter by search
   if (search) {
@@ -259,7 +205,7 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
       const cat = (t.category || '').toLowerCase();
       const unit = (t.unit || '').toLowerCase();
       const paramMatches = Array.isArray(t.parameters) && t.parameters.some((p) =>
-        (p.name || '').toLowerCase().includes(search)
+        [p.name, p.unit, p.referenceRange, p.code].some((value) => String(value || '').toLowerCase().includes(search))
       );
 
       return (
@@ -290,7 +236,8 @@ const getCategoryTests = async (laboratoryId, categoryName, query = {}) => {
     if (a.categoryOrder !== b.categoryOrder) {
       return a.categoryOrder - b.categoryOrder;
     }
-    return (a.order || 0) - (b.order || 0);
+    if ((a.order || 0) !== (b.order || 0)) return (a.order || 0) - (b.order || 0);
+    return String(a.name || a.investigation || '').localeCompare(String(b.name || b.investigation || ''));
   });
 
   const totalItems = allTests.length;
@@ -321,44 +268,45 @@ const getTestById = async (laboratoryId, testId) => {
   }
 
   const groups = await TestGroup.find(buildLabFilter(laboratoryId)).lean();
+  const orderedGroups = [...groups].sort((left, right) => {
+    const leftLocal = String(left.laboratoryId || '') === String(laboratoryId || '');
+    const rightLocal = String(right.laboratoryId || '') === String(laboratoryId || '');
+    return Number(rightLocal) - Number(leftLocal);
+  });
 
   let foundTest = null;
   let foundGroup = null;
+  let foundSource = 'nested';
 
-  for (const group of groups) {
+  for (const group of orderedGroups) {
     const tests = Array.isArray(group.tests) ? group.tests : [];
-    const t = tests.find(
+    const nestedTest = tests.find(
       (item) => String(item.id || item._id) === String(testId)
     );
-    if (t) {
-      foundTest = t;
+    const panel = !nestedTest && Array.isArray(group.panels)
+      ? group.panels.find((item) => String(item.id || item._id) === String(testId))
+      : null;
+    if (nestedTest || panel) {
+      foundTest = nestedTest || panel;
       foundGroup = group;
+      foundSource = panel ? 'panel' : 'nested';
       break;
     }
   }
 
   if (!foundTest) {
-    const standaloneFilter = buildLabFilter(laboratoryId);
-    if (mongoose.isValidObjectId(testId)) standaloneFilter._id = testId;
-    else standaloneFilter.$and = [{ $or: [
-      { name: new RegExp(`^${String(testId).trim()}$`, 'i') },
-      { investigation: new RegExp(`^${String(testId).trim()}$`, 'i') },
-      { code: new RegExp(`^${String(testId).trim()}$`, 'i') },
-    ] }];
-    const standalone = await Test.findOne(standaloneFilter).lean();
+    const lookup = String(testId).trim().toLowerCase();
+    const standaloneCandidates = await Test.find(buildLabFilter(laboratoryId)).lean();
+    const standalone = standaloneCandidates
+      .filter((test) => [test._id, test.id, test.name, test.investigation, test.code, test.testCode]
+        .some((value) => String(value || '').trim().toLowerCase() === lookup))
+      .sort((left, right) => {
+        const leftLocal = String(left.laboratoryId || '') === String(laboratoryId || '');
+        const rightLocal = String(right.laboratoryId || '') === String(laboratoryId || '');
+        return Number(rightLocal) - Number(leftLocal);
+      })[0];
     if (!standalone) throw ApiError.notFound('Test not found in catalogue');
-    const parameterIndex = buildGroupParameterIndex(groups);
-    const enriched = enrichCatalogueTest(standalone, parameterIndex);
-    return {
-      ...enriched,
-      id: String(standalone._id),
-      _id: String(standalone._id),
-      category: standalone.category || 'Others',
-      categoryId: null,
-      categoryOrder: REQUIRED_CATEGORIES.findIndex((name) => name.toLowerCase() === String(standalone.category || '').toLowerCase()) + 1,
-      status: enriched.isActive === false ? 'inactive' : 'active',
-      isActive: enriched.isActive !== false,
-    };
+    return standaloneCatalogueTests([standalone], groups, new Set())[0];
   }
 
   // Populate parameter links from `tests` collection
@@ -370,11 +318,12 @@ const getTestById = async (laboratoryId, testId) => {
     const linkedDoc = linkedId ? linkedTestsMap.get(linkedId) : null;
 
     return {
+      ...p,
       id: parameterId(p) || String(idx + 1),
       _id: String(p._id || p.id || idx + 1),
       order: p.order !== undefined ? p.order : idx + 1,
       name: p.name || linkedDoc?.name || '',
-      testId: linkedId,
+      testId: linkedId || p.testId || null,
       status: p.status || (linkedDoc ? 'linked' : 'unlinked'),
       unit: resolveParameterUnit(p.unit, linkedDoc?.unit),
       unitOverride: p.unit || '',
@@ -394,6 +343,9 @@ const getTestById = async (laboratoryId, testId) => {
     category: foundGroup.name,
     categoryId: String(foundGroup._id),
     categoryOrder: foundGroup.order,
+    testType: foundSource === 'panel' ? 'panel' : (foundTest.testType || (populatedParameters.length > 1 ? 'multi_parameter' : 'single_parameter')),
+    status: foundTest.status || (foundTest.isActive === false ? 'inactive' : 'active'),
+    isActive: foundTest.isActive !== false && foundTest.status !== 'inactive',
     parameters: populatedParameters,
     parameterCount: populatedParameters.length,
   };
