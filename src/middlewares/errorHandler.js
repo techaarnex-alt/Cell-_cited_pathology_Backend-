@@ -43,15 +43,16 @@ const errorHandler = (err, req, res, next) => {
   }
 
   if (statusCode >= 500) {
-    logger.error(`[${req.method}] ${req.originalUrl} - Server Error: ${message}`, err);
-  } else {
-    logger.warn(`[${req.method}] ${req.originalUrl} - Client Error (${statusCode}): ${message}`);
+    logger.error('Request failed: ' + req.method + ' ' + statusCode);
+    message = 'An unexpected server error occurred';
+    code = ERROR_CODES.INTERNAL_SERVER_ERROR;
+    details = null;
   }
 
   return sendError(res, statusCode, message, {
     code,
     details,
-    stack: err.stack,
+
   });
 };
 

@@ -49,6 +49,7 @@ const userSchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    securityVersion: { type: Number, default: 0 },
     lastLoginAt: {
       type: Date,
     },
@@ -70,9 +71,20 @@ userSchema.index({ laboratoryId: 1, username: 1 }, { unique: true });
 userSchema.index({ email: 1 });
 
 userSchema.pre('save', async function () {
+  if (!this.isNew && ['password', 'role', 'isActive', 'laboratoryId'].some(key => this.isModified(key))) {
+    this.$inc('securityVersion', 1);
+    this.$locals.revoke = true;
+  }
   if (!this.isModified('password')) return;
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
+});
+
+userSchema.post('save', async function () {
+  if (!this.$locals.revoke) return;
+  delete this.$locals.revoke;
+  await require('./AuthSession').updateMany({ userId: this._id, revokedAt: null },
+    { $set: { revokedAt: new Date(), reason: 'account changed' } });
 });
 
 userSchema.methods.comparePassword = async function (candidatePassword) {

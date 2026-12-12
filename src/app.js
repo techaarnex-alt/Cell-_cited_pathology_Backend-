@@ -17,26 +17,18 @@ const app = express();
 
 // Security headers
 app.use(helmet());
+if (process.env.TRUST_LOCAL_PROXY === 'true') app.set('trust proxy', 'loopback');
 
 // CORS configuration
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
-      if (!origin) return callback(null, true);
-      if (
-        env.CLIENT_URL.includes(origin) ||
-        env.CLIENT_URL.includes('*') ||
-        origin.includes('localhost') ||
-        origin.includes('127.0.0.1')
-      ) {
-        return callback(null, true);
-      }
-      return callback(null, true); // Allow all in dev for ease of integration
+      callback(null, !origin || env.CLIENT_URL.includes(origin));
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Session-Request'],
+    exposedHeaders: ['X-Access-Expired'],
   })
 );
 
@@ -53,7 +45,7 @@ app.use(requestIdMiddleware);
 // HTTP request logging (excluding sensitive payloads)
 if (env.NODE_ENV !== 'test') {
   app.use(
-    morgan('[:date[iso]] :method :url :status :response-time ms - :res[content-length] - reqId=:req[x-request-id]')
+    morgan('[:date[iso]] :method :status :response-time ms')
   );
 }
 
@@ -69,7 +61,10 @@ const limiter = rateLimit({
     error: { code: 'RATE_LIMIT_EXCEEDED' },
   },
 });
-app.use('/api/', limiter);
+app.use('/api/', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+}, limiter);
 
 // Swagger Documentation
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));

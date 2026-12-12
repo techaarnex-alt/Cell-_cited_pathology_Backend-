@@ -1,6 +1,7 @@
 const Joi = require('joi');
 
 const loginSchema = Joi.object({
+  expectedUserId: Joi.string().hex().length(24),
   username: Joi.string().trim().messages({
     'string.empty': 'Username cannot be empty',
   }),

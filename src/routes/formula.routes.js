@@ -95,6 +95,39 @@ router.post('/', validate(Joi.object({
   await audit(req, formula, 'CREATE', session);
   return formula;
 })));
+router.post('/import-active', validate(Joi.object({
+  formulas: Joi.array().min(1).max(100).unique('key').items(Joi.object({
+    key: Joi.string().pattern(/^[a-z][a-z0-9-]*$/).max(80).required(),
+    definition: definition.unknown(false),
+  })).required(),
+}).prefs({ stripUnknown: false })), handle(async (req) => {
+  const { formulas } = req.body;
+  for (const item of formulas) validateDefinition(item.definition);
+  return transaction(async (session) => {
+    const existing = await Formula.find({
+      laboratoryId: req.laboratoryId, key: { $in: formulas.map(item => item.key) },
+    }).session(session).lean();
+    const byKey = new Map(existing.map(record => [record.key, record]));
+    const conflicts = [];
+    let imported = 0;
+    for (const { key, definition: source } of formulas) {
+      const record = byKey.get(key);
+      if (record) {
+        const active = record.versions?.find(v => v.number === record.activeVersion && v.approvedAt);
+        if (!require('node:util').isDeepStrictEqual(active?.definition, source)) conflicts.push(key);
+        continue;
+      }
+      const [formula] = await Formula.create([{
+        laboratoryId: req.laboratoryId, key, activeVersion: 1,
+        versions: [{ number: 1, definition: source, createdBy: req.user._id,
+          approvedBy: req.user._id, approvedAt: new Date() }],
+      }], { session });
+      await audit(req, formula, 'IMPORT_APPROVE_ACTIVATE', session);
+      imported++;
+    }
+    return { imported, unchanged: existing.length - conflicts.length, conflicts };
+  });
+}));
 router.post('/validate', validate(Joi.object({ definition })), handle((req) => {
   validateDefinition(req.body.definition);
   return { valid: true };

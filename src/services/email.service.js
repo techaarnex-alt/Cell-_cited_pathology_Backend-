@@ -38,16 +38,7 @@ const sendOtpEmail = async ({ toEmail, toName, otp }) => {
   };
 
   if (!isConfigured) {
-    logger.warn('[EmailService] EmailJS credentials not set in .env. OTP generated in dev/test mode:', {
-      toEmail,
-      otp,
-    });
-    return {
-      sent: false,
-      devMode: true,
-      message: 'EmailJS credentials not configured in .env; OTP logged to server console for testing.',
-      otp: env.NODE_ENV === 'development' ? otp : undefined,
-    };
+    throw new Error('Email delivery is unavailable');
   }
 
   try {
@@ -60,45 +51,14 @@ const sendOtpEmail = async ({ toEmail, toName, otp }) => {
       body: JSON.stringify(payload),
     });
 
-    const responseText = await response.text();
-
-    if (!response.ok) {
-      logger.error('[EmailService] EmailJS API responded with error', {
-        status: response.status,
-        response: responseText,
-      });
-      // In dev mode, return fallback info instead of blocking developer
-      if (env.NODE_ENV === 'development') {
-        logger.warn('[EmailService] Dev mode fallback: OTP is ' + otp);
-        return {
-          sent: false,
-          devMode: true,
-          error: responseText || response.statusText,
-          message: 'EmailJS failed; falling back to dev mode OTP logging.',
-          otp,
-        };
-      }
-      throw new Error(`EmailJS sending failed (${response.status}): ${responseText || response.statusText}`);
-    }
-
-    logger.info('[EmailService] OTP email sent successfully via EmailJS', { toEmail });
+    if (!response.ok) throw new Error('Email delivery failed');
     return {
       sent: true,
       devMode: false,
       message: 'OTP email sent successfully via EmailJS.',
     };
   } catch (error) {
-    logger.error('[EmailService] EmailJS request failed', error);
-    if (env.NODE_ENV === 'development') {
-      logger.warn('[EmailService] Dev mode fallback: OTP is ' + otp);
-      return {
-        sent: false,
-        devMode: true,
-        error: error.message,
-        message: 'EmailJS request failed; OTP available for dev testing.',
-        otp,
-      };
-    }
+    logger.error('Email delivery failed');
     throw error;
   }
 };

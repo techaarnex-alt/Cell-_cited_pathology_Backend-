@@ -59,6 +59,10 @@ const createInvoice = async (laboratoryId, data, actor = null, req = null) => {
     return existingInvoice;
   }
 
+  if (Number(report.paid || 0) > 0) {
+    throw ApiError.conflict('Report already has a payment. Reconcile the missing invoice before collecting.');
+  }
+
   const invoiceCount = await Invoice.countDocuments({ laboratoryId });
   const invoiceNumber = `CCPL/INV/${String(invoiceCount + 1).padStart(4, '0')}`;
   const total = data.total != null ? Number(data.total) : Number(report.fee || 0);
@@ -222,14 +226,25 @@ const ipSnapshotForTransaction = (report, amountMinor, type) => {
 };
 
 const recordTransaction = async (laboratoryId, invoiceId, data, type, actor = null, req = null) => {
-  const idempotencyKey = data.idempotencyKey || req?.headers['idempotency-key'];
-  if (idempotencyKey) {
-    const existing = await Payment.findOne({ laboratoryId, idempotencyKey });
-    if (existing) return { payment: existing, invoice: null, idempotent: true };
-  }
+  const idempotencyKey = (data.idempotencyKey || req?.headers?.['idempotency-key'])?.trim();
   let amountMinor;
   try { amountMinor = toMinor(data.amount); } catch (error) { throw ApiError.badRequest(error.message); }
   if (amountMinor <= 0) throw ApiError.badRequest('Payment amount must be a positive number');
+  const replay = async existing => {
+    if (String(existing.invoiceId) !== String(invoiceId) || existing.transactionType !== type ||
+        toMinor(existing.amount) !== amountMinor || existing.method !== (data.method || 'Cash') ||
+        (existing.reference || '') !== (data.reference?.trim() || '') ||
+        (existing.notes || '') !== (data.notes?.trim() || '')) {
+      throw ApiError.conflict('Payment key already belongs to a different transaction.');
+    }
+    const invoice = await Invoice.findOne({ _id: invoiceId, laboratoryId });
+    if (!invoice) throw ApiError.notFound('Invoice not found');
+    return { payment: existing, invoice, idempotent: true };
+  };
+  if (idempotencyKey) {
+    const existing = await Payment.findOne({ laboratoryId, idempotencyKey });
+    if (existing) return replay(existing);
+  }
   const session = await mongoose.startSession();
   try {
     session.startTransaction();
@@ -257,12 +272,12 @@ const recordTransaction = async (laboratoryId, invoiceId, data, type, actor = nu
     await logAuditEvent({ laboratoryId, actorId: actor?._id, actorRole: actor?.role, entityType: 'Payment', entityId: payment._id,
       action: type === 'refund' ? 'REFUND_RECORDED' : 'PAYMENT_RECORDED', afterJson: payment.toObject(), req, session });
     await session.commitTransaction();
-    return { payment, invoice: { id: invoice._id, invoiceNumber: invoice.invoiceNumber, total: invoice.total, paid: invoice.paid, balance: invoice.balance, status: invoice.status }, idempotent: false };
+    return { payment, invoice: { id: invoice._id, invoiceNumber: invoice.invoiceNumber, total: invoice.total, discount: invoice.discount, paid: invoice.paid, balance: invoice.balance, status: invoice.status }, idempotent: false };
   } catch (error) {
     await session.abortTransaction();
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await Payment.findOne({ laboratoryId, idempotencyKey });
-      if (existing) return { payment: existing, invoice: null, idempotent: true };
+      if (existing) return replay(existing);
     }
     throw error;
   } finally { session.endSession(); }

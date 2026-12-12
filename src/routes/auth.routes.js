@@ -10,6 +10,29 @@ const {
   updateProfileSchema,
 } = require('../validators/auth.validator');
 
+const env = require('../config/env');
+const rateLimit = require('express-rate-limit');
+const ApiError = require('../utils/ApiError');
+const limit = rateLimit({ windowMs: 600000, max: 15, skipSuccessfulRequests: true,
+  message: { success: false, message: 'Too many attempts. Try again later.' } });
+const renewLimit = rateLimit({ windowMs: 60000, max: 90 });
+const guard = (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  const origin = req.get('Origin');
+  if (req.get('Sec-Fetch-Site') === 'cross-site' || (origin && !env.CLIENT_URL.includes(origin)) ||
+      (req.get('X-Session-Request') !== '1' && !req.is('application/json'))) {
+    return next(ApiError.forbidden('Untrusted session request'));
+  }
+  next();
+};
+const passwordAuth = (req, res, next) => req.body.oldPassword || !req.body.otp
+  ? authenticate(req, res, next) : next();
+
+router.post('/refresh', guard, renewLimit, authController.refresh);
+router.post('/logout-all', guard, authenticate, authController.logoutAll);
+router.get('/session', authenticate, authController.status);
+router.post('/activity', authenticate, authController.activity);
+
 /**
  * @openapi
  * /api/v1/auth/login:
@@ -38,7 +61,7 @@ const {
  *             schema:
  *               $ref: '#/components/schemas/StandardErrorResponse'
  */
-router.post('/login', validateRequest(loginSchema), authController.login);
+router.post('/login', guard, limit, validateRequest(loginSchema), authController.login);
 
 /**
  * @openapi
@@ -58,7 +81,7 @@ router.post('/login', validateRequest(loginSchema), authController.login);
  *             schema:
  *               $ref: '#/components/schemas/StandardSuccessResponse'
  */
-router.post('/logout', optionalAuth, authController.logout);
+router.post('/logout', guard, optionalAuth, authController.logout);
 
 /**
  * @openapi
@@ -84,8 +107,8 @@ router.post('/logout', optionalAuth, authController.logout);
  *       404:
  *         description: Account not found
  */
-router.post('/forget-password', validateRequest(forgetPasswordSchema), authController.forgetPassword);
-router.post('/forgot-password', validateRequest(forgetPasswordSchema), authController.forgetPassword);
+router.post('/forget-password', limit, validateRequest(forgetPasswordSchema), authController.forgetPassword);
+router.post('/forgot-password', limit, validateRequest(forgetPasswordSchema), authController.forgetPassword);
 
 /**
  * @openapi
@@ -111,9 +134,9 @@ router.post('/forgot-password', validateRequest(forgetPasswordSchema), authContr
  *       400:
  *         description: Invalid or expired OTP
  */
-router.post('/password-reset', validateRequest(resetPasswordSchema), authController.resetPassword);
-router.post('/reset-password', validateRequest(resetPasswordSchema), authController.resetPassword);
-router.post('/change-password', validateRequest(resetPasswordSchema), authController.resetPassword);
+router.post('/password-reset', limit, validateRequest(resetPasswordSchema), passwordAuth, authController.resetPassword);
+router.post('/reset-password', limit, validateRequest(resetPasswordSchema), passwordAuth, authController.resetPassword);
+router.post('/change-password', limit, validateRequest(resetPasswordSchema), passwordAuth, authController.resetPassword);
 
 /**
  * @openapi

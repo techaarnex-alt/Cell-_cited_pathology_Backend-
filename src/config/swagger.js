@@ -275,6 +275,26 @@ for (const [route, methods] of Object.entries(clinicalPaths)) {
   ]));
 }
 
+for (const [path, summary] of Object.entries({
+  refresh: 'Rotate HttpOnly cookie and return a new access token without extending inactivity',
+  activity: 'Record foreground user activity',
+  session: 'Read idle and absolute session deadlines',
+  'logout-all': 'Revoke all sessions of the current user',
+})) {
+  swaggerSpec.paths['/api/v1/auth/' + path] = {
+    [path === 'session' ? 'get' : 'post']: {
+      tags: ['Authentication'], summary,
+      security: path === 'refresh' ? [] : [{ BearerAuth: [] }],
+      responses: { 200: { description: 'Success' }, 401: { description: 'Sign in again' } },
+    },
+  };
+}
+for (const path of ['login', 'refresh', 'logout', 'logout-all']) {
+  const op = swaggerSpec.paths['/api/v1/auth/' + path]?.post;
+  if (op) op.parameters = [{ in: 'header', name: 'X-Session-Request', required: true,
+    schema: { type: 'string', example: '1' } }];
+}
+
 module.exports = {
   swaggerOptions,
   swaggerSpec,

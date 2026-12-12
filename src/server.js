@@ -9,6 +9,7 @@ const startServer = async () => {
   try {
     // Connect to database
     await connectDB();
+    await require('./models/AuthSession').createIndexes();
 
     server = app.listen(env.PORT, () => {
       logger.info(`[Server] Cell Cited Pathology Lab Backend running in ${env.NODE_ENV} mode on port ${env.PORT}`);

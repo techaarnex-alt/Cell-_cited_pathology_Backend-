@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const mongoose = require('mongoose');
 const { PAYMENT_METHODS } = require('../constants/status');
 
@@ -58,7 +59,7 @@ const paymentSchema = new mongoose.Schema(
     doctorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Doctor', default: null, index: true },
     doctorRateSnapshot: { type: Number, default: null, min: 0, max: 100 },
     ipStatus: { type: String, enum: ['eligible', 'self', 'rate_required'], default: 'rate_required' },
-    idempotencyKey: { type: String, trim: true, default: undefined },
+    idempotencyKey: { type: String, trim: true, required: true, default: () => randomUUID() },
   },
   {
     timestamps: true,
