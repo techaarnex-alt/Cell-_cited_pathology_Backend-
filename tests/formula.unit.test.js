@@ -91,6 +91,61 @@ test('missing, zero denominator, and incompatible units are distinct', () => {
   assert.equal(calculate(draft('mcv'), { hct: 30, rbc: 0 }).status, 'DIVISION_BY_ZERO');
   assert.equal(calculate(draft('mcv'), { hct: { value: 30, unit: 'g/dL' }, rbc: 4 }).status, 'INVALID_UNIT');
 });
+test('active approved formulas auto-bind only unique local Result Entry inputs', () => {
+  const { automaticFormulaAssignment } = require('../src/services/parameterConfiguration.service');
+  const entry = {
+    record: { _id: '6b0e6d6cd6cd645d674a7e13' }, key: 'mchc',
+    version: { number: 1, definition: draft('mchc'), approvedAt: new Date() },
+    definition: draft('mchc'),
+  };
+  const row = (id, name, unit) => ({
+    _id: id, bookedServiceId: 'cbc-service', bookableTestId: 'cbc-service', parameterDefId: id,
+    testNameSnapshot: name, unitSnapshot: unit,
+  });
+  const rows = [row('hb', 'Haemoglobin', 'g/dL'), row('hct', 'PCV', '%'), row('mchc', 'MCHC', 'g/dL')];
+  const assignment = automaticFormulaAssignment(rows[2], rows, [entry]);
+  assert.deepEqual(assignment, {
+    formulaId: '6b0e6d6cd6cd645d674a7e13', version: 1,
+    bindings: [
+      { variable: 'hb', sourceType: 'local', parameterId: 'hb', sourceName: 'Haemoglobin', sourceUnit: 'g/dL' },
+      { variable: 'hct', sourceType: 'local', parameterId: 'hct', sourceName: 'PCV', sourceUnit: '%' },
+    ],
+  });
+
+  assert.equal(automaticFormulaAssignment(rows[2], [...rows, row('hb-duplicate', 'Hemoglobin', 'g/dL')], [entry]), null);
+  assert.equal(automaticFormulaAssignment(rows[2], rows, [{ ...entry, definition: { ...entry.definition, requiredContext: 'urine-specimen' } }]), null);
+});
+
+test('Result Entry snapshots an active approved formula without a seeder or database write', async () => {
+  const ParameterConfiguration = require('../src/models/ParameterConfiguration');
+  const Formula = require('../src/models/Formula');
+  const { snapshotConfigurations, recalculate } = require('../src/services/parameterConfiguration.service');
+  const originalConfigFind = ParameterConfiguration.find;
+  const originalFormulaFind = Formula.find;
+  const query = (records) => ({ session: () => ({ lean: async () => records }) });
+  try {
+    ParameterConfiguration.find = () => query([]);
+    Formula.find = () => query([{
+      _id: '6b0e6d6cd6cd645d674a7e13', laboratoryId: 'lab-a', key: 'mchc', activeVersion: 1,
+      versions: [{ number: 1, definition: draft('mchc'), approvedAt: new Date() }],
+    }]);
+    const row = (id, name, unit, value = '') => ({
+      _id: id, laboratoryId: 'lab-a', reportId: 'report-a', bookedServiceId: 'cbc-service',
+      bookableTestId: 'cbc-service', parameterDefId: id, testNameSnapshot: name, unitSnapshot: unit, value,
+    });
+    const report = { items: [row('hb', 'Haemoglobin', 'g/dL', '12'), row('hct', 'PCV', '%', '36'), row('mchc', 'MCHC', 'g/dL')] };
+    assert.equal(await snapshotConfigurations('lab-a', report.items, null), 1);
+    assert.equal(report.items[2].resultConfig.control, 'calculated');
+    assert.equal(report.items[2].formulaSnapshot.formulaId, '6b0e6d6cd6cd645d674a7e13');
+    assert.equal(report.items[2].formulaSnapshot.automatic, true);
+    recalculate(report);
+    assert.equal(report.items[2].value, '33.33');
+  } finally {
+    ParameterConfiguration.find = originalConfigFind;
+    Formula.find = originalFormulaFind;
+  }
+});
+
 test('method cutoffs and approved conversions', () => {
   for (const key of ['ldl', 'vldl']) {
     const calculateTG = (tg) => calculate(draft(key), { tc: 200, hdl: 50, tg }).status;

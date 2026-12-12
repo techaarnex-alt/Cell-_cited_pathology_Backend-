@@ -1,21 +1,67 @@
 const ParameterConfiguration = require('../models/ParameterConfiguration');
 const Formula = require('../models/Formula');
 const { matchFormulaTarget } = require('../utils/formulaTargets');
+const { clinicalIdentityMatches, referenceId } = require('../utils/formulaDependency');
 const { calculateReport } = require('../utils/formulaGraph');
 const ApiError = require('../utils/ApiError');
 const ERROR_CODES = require('../constants/errorCodes');
 const { getResultFlag } = require('../utils/referenceRange');
 const { isDeepStrictEqual } = require('node:util');
 
+const activeFormulaEntries = (formulas) => formulas.flatMap((formula) => {
+  const version = formula.versions?.find((item) => item.number === formula.activeVersion && item.approvedAt);
+  return version ? [{ record: formula, key: formula.key, version, definition: version.definition }] : [];
+});
+
+const sameBookedService = (left, right) => {
+  const leftId = referenceId(left?.bookedServiceId || left?.bookableTestId);
+  const rightId = referenceId(right?.bookedServiceId || right?.bookableTestId);
+  return Boolean(leftId && rightId && leftId === rightId);
+};
+
+// Only infer a formula when every input resolves to one unambiguous parameter
+// in the same booked service. Saved parameter configurations always take
+// priority, and formulas that need constants or verified external context stay
+// manually configured.
+const automaticFormulaAssignment = (row, rows, entries) => {
+  const match = matchFormulaTarget(row.testNameSnapshot, entries);
+  if (!match || match.definition.requiredContext) return null;
+  const bindings = [];
+
+  for (const dependency of match.definition.dependencies || []) {
+    if (dependency.source === 'constant') return null;
+    const candidates = rows.filter((candidate) => candidate !== row && sameBookedService(candidate, row) &&
+      clinicalIdentityMatches({ variable: dependency.variable, sourceType: 'local' }, candidate, dependency));
+    if (candidates.length !== 1 || !candidates[0].parameterDefId) return null;
+    const [candidate] = candidates;
+    bindings.push({
+      variable: dependency.variable,
+      sourceType: 'local',
+      parameterId: String(candidate.parameterDefId),
+      sourceName: candidate.testNameSnapshot,
+      sourceUnit: candidate.unitSnapshot || '',
+    });
+  }
+
+  return {
+    formulaId: String(match.record._id),
+    version: match.version.number,
+    bindings,
+  };
+};
+
 async function snapshotConfigurations(laboratoryId, rows, session, { formulasOnly = false, refreshStale = false } = {}) {
   const configs = await ParameterConfiguration.find({
     laboratoryId, testId: { $in: rows.flatMap((row) => [row.bookableTestId, row.testId].filter(Boolean).map(String)) }, approved: { $exists: true },
   }).session(session).lean();
   const byId = new Map(configs.map((config) => [JSON.stringify([config.testId, config.parameterId]), config.approved]));
+  const configuredFormulaIds = configs.map((config) => config.approved.formula?.formulaId).filter(Boolean);
   const formulas = await Formula.find({
-    laboratoryId, _id: { $in: configs.map((config) => config.approved.formula?.formulaId).filter(Boolean) },
+    laboratoryId,
+    $or: [{ _id: { $in: configuredFormulaIds } }, { activeVersion: { $ne: null } }],
   }).session(session).lean();
   const byFormulaId = new Map(formulas.map((formula) => [String(formula._id), formula]));
+  const automaticEntries = activeFormulaEntries(formulas);
   let applied = 0;
   for (const row of rows) {
     if (formulasOnly && String(row.value ?? '').trim() !== '') continue;
@@ -23,29 +69,33 @@ async function snapshotConfigurations(laboratoryId, rows, session, { formulasOnl
       (row.parameterDefId === row.bookableTestId ? byId.get(JSON.stringify([row.bookableTestId, 'primary'])) : null);
     const inherited = row.testId && byId.get(JSON.stringify([String(row.testId), 'primary']));
     const result = config?.result || (inherited?.result?.control !== 'calculated' ? inherited?.result : undefined);
-    const formula = config?.formula && byFormulaId.get(config.formula.formulaId);
-    const version = formula?.versions.find((item) => item.number === config.formula.version && item.approvedAt);
-    const active = version && formula.activeVersion === config.formula.version;
+    const automaticAssignment = !config?.formula && !result
+      ? automaticFormulaAssignment(row, rows, automaticEntries)
+      : null;
+    const assignment = config?.formula || automaticAssignment;
+    const formula = assignment && byFormulaId.get(String(assignment.formulaId));
+    const version = formula?.versions.find((item) => item.number === assignment.version && item.approvedAt);
+    const active = Boolean(version && formula.activeVersion === assignment.version);
     if (formulasOnly && !active) continue;
     const snapshot = row.formulaSnapshot;
     const refreshable = refreshStale && !row.calculationOverride && !row.calculationSourceSelections &&
-      (snapshot ? snapshot.disabled || String(snapshot.formulaId) !== String(config?.formula?.formulaId) ||
-        snapshot.version !== config?.formula?.version || !isDeepStrictEqual(snapshot.bindings, config?.formula?.bindings)
+      (snapshot ? snapshot.disabled || String(snapshot.formulaId) !== String(assignment?.formulaId) ||
+        snapshot.version !== assignment?.version || !isDeepStrictEqual(snapshot.bindings, assignment?.bindings)
         : row.resultConfig?.control === 'calculated');
     if (formulasOnly && (snapshot || row.resultConfig) && !refreshable) continue;
-    if (!result && !config?.formula) continue;
+    if (!result && !assignment) continue;
     applied++;
-    row.resultConfig = result;
+    row.resultConfig = result || { control: 'calculated', required: true, options: [] };
     row.optional = result ? !result.required : row.optional;
-    if (config?.formula || result?.control === 'calculated') {
+    if (assignment || result?.control === 'calculated') {
       row.value = '';
     } else {
       row.value = row.value ?? '';
       row.resultDisplay = undefined;
     }
-    if (config?.formula) {
-      row.formulaSnapshot = { ...config.formula, definition: version?.definition,
-        disabled: !version || formula.activeVersion !== config.formula.version };
+    if (assignment) {
+      row.formulaSnapshot = { ...assignment, definition: version?.definition,
+        disabled: !active, automatic: Boolean(automaticAssignment) };
       if (version && !row.unitSnapshot?.trim()) row.unitSnapshot = version.definition.outputUnit;
     }
   }
@@ -154,4 +204,10 @@ async function getFormulaPreviews(laboratoryId, rows) {
   return previews;
 }
 
-module.exports = { getFormulaPreviews, snapshotConfigurations, setObservedValue, recalculate };
+module.exports = {
+  getFormulaPreviews,
+  snapshotConfigurations,
+  setObservedValue,
+  recalculate,
+  automaticFormulaAssignment,
+};
