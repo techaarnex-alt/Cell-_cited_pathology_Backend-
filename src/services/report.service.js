@@ -714,7 +714,13 @@ const applyObservations = (report, inputs, actor) => {
       row.calculationOverride = { value, reason, actorId: actor._id, at: new Date() };
       row.calculationOverrideHistory = [...(row.calculationOverrideHistory || []), row.calculationOverride];
     } else {
-      setObservedValue(row, input);
+      const isCalculated = row.formulaSnapshot || row.resultConfig?.control === 'calculated';
+      const submittedBlankCalculatedValue = isCalculated && input.optionIds === undefined &&
+        (input.value === undefined || String(input.value).trim() === '');
+      // A client can load a legacy draft before its automatic snapshots are
+      // attached. Ignore that client's blank placeholder for an output row;
+      // source observations in the same save will calculate it server-side.
+      if (!submittedBlankCalculatedValue) setObservedValue(row, input);
     }
     if (input.remark !== undefined) row.remark = input.remark.trim();
   }
@@ -863,6 +869,10 @@ const updateResults = async (laboratoryId, reportId, itemsInput = [], actor = nu
     throw ApiError.conflict('Report changed. Refresh and try again.');
   }
   const beforeJson = report.toObject();
+  // This is the integration path for legacy, unfinalized bookings: attach only
+  // eligible active/approved formula snapshots before applying source values.
+  // It neither writes formula definitions nor alters finalized reports.
+  const automaticFormulaSnapshots = await snapshotConfigurations(laboratoryId, report.items, null);
   hydrateCompatibleSpecimenContexts(report, actorObjectIdFor(actor, report, laboratoryId));
   applyObservations(report, items, actor);
   await saveReportRevision(report);
@@ -875,7 +885,7 @@ const updateResults = async (laboratoryId, reportId, itemsInput = [], actor = nu
     entityId: report._id,
     action: 'RESULTS_UPDATED',
     beforeJson,
-    afterJson: report.toObject(),
+    afterJson: { ...report.toObject(), automaticFormulaSnapshots },
     req,
   });
 

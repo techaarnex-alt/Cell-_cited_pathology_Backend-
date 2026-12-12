@@ -24,6 +24,10 @@ const sameBookedService = (left, right) => {
 // priority, and formulas that need constants or verified external context stay
 // manually configured.
 const automaticFormulaAssignment = (row, rows, entries) => {
+  // Never replace an observation already entered on an existing draft. It can
+  // be reviewed and converted deliberately, but must not be overwritten by
+  // automatic matching when the report is saved.
+  if (String(row?.value ?? '').trim()) return null;
   const match = matchFormulaTarget(row.testNameSnapshot, entries);
   if (!match || match.definition.requiredContext) return null;
   const bindings = [];
@@ -82,7 +86,14 @@ async function snapshotConfigurations(laboratoryId, rows, session, { formulasOnl
       (snapshot ? snapshot.disabled || String(snapshot.formulaId) !== String(assignment?.formulaId) ||
         snapshot.version !== assignment?.version || !isDeepStrictEqual(snapshot.bindings, assignment?.bindings)
         : row.resultConfig?.control === 'calculated');
-    if (formulasOnly && (snapshot || row.resultConfig) && !refreshable) continue;
+    // Legacy draft rows can carry a normal input control without an approved
+    // formula snapshot. That metadata must not prevent an otherwise unique,
+    // active formula from being attached to a blank output row. Preserve rows
+    // that are already calculated/snapshotted unless an explicit refresh is
+    // requested; non-calculated controls are safe to replace only after the
+    // strict automatic-assignment checks above have succeeded.
+    const alreadyCalculated = Boolean(snapshot || row.resultConfig?.control === 'calculated');
+    if (formulasOnly && alreadyCalculated && !refreshable) continue;
     if (!result && !assignment) continue;
     applied++;
     row.resultConfig = result || { control: 'calculated', required: true, options: [] };
