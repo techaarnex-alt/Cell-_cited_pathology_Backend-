@@ -27,6 +27,41 @@ const { ROLES } = require('../constants/roles');
 const { logAuditEvent } = require('./audit.service');
 const { sortTestsByCatalogueOrder } = require('../utils/catalogueOrder');
 
+const definitionIdentityKeys = (definition) => [
+  definition?.id,
+  definition?._id,
+  definition?.testId,
+  definition?.masterTestId,
+  definition?.sourceTestId,
+].map(referenceId).filter(Boolean).map((value) => `id:${value}`)
+  .concat([definition?.code, definition?.testCode]
+    .map((value) => String(value || '').trim().toLowerCase())
+    .filter(Boolean)
+    .map((value) => `code:${value}`));
+
+const resolveEmbeddedDefinition = (tests, panels, identifier) => {
+  const clean = String(identifier || '').trim();
+  const cleanLower = clean.toLowerCase();
+  const matchesIdentifier = (definition) => definition && (
+    String(definition.id || definition._id) === clean ||
+    String(definition.code || definition.testCode || '').trim().toLowerCase() === cleanLower ||
+    (definition.name && definition.name.toLowerCase() === cleanLower)
+  );
+  const nested = tests.find(matchesIdentifier);
+  if (nested) return { def: nested, isPanel: false };
+
+  const panel = panels.find(matchesIdentifier);
+  if (!panel) return null;
+  const hasParameters = Array.isArray(panel.parameters) && panel.parameters.length > 0;
+  const panelKeys = new Set(definitionIdentityKeys(panel));
+  const canonicalNestedService = !hasParameters
+    ? tests.find((test) => definitionIdentityKeys(test).some((key) => panelKeys.has(key)))
+    : null;
+  return canonicalNestedService
+    ? { def: canonicalNestedService, isPanel: false }
+    : { def: panel, isPanel: true };
+};
+
 const generateReportNumber = async (laboratoryId, session = null) => {
   const count = await Report.countDocuments({ laboratoryId }).session(session);
   return `CCPL-R-${String(count + 1).padStart(4, '0')}`;
@@ -271,16 +306,9 @@ const createReport = async (laboratoryId, data, actor = null, req = null, parent
       // Priority A: Search embedded tests in allGroups by bookable test ID
       for (const g of allGroups) {
         const tests = Array.isArray(g.tests) ? g.tests : [];
-        const match = tests.find(
-          (t) => t && (String(t.id || t._id) === clean || (t.name && t.name.toLowerCase() === cleanLower))
-        );
-        if (match) return { def: match, group: g, isPanel: false };
-
         const panels = Array.isArray(g.panels) ? g.panels : [];
-        const panelMatch = panels.find(
-          (p) => p && (String(p.id || p._id) === clean || (p.name && p.name.toLowerCase() === cleanLower))
-        );
-        if (panelMatch) return { def: panelMatch, group: g, isPanel: true };
+        const embedded = resolveEmbeddedDefinition(tests, panels, clean);
+        if (embedded) return { ...embedded, group: g };
       }
 
       // Priority B: If genuine panel was requested by ID/Code
@@ -438,12 +466,10 @@ const createReport = async (laboratoryId, data, actor = null, req = null, parent
         );
       }
 
-      // Determine authoritative approved selling price
+      // The selected persisted catalogue definition is authoritative. A panel
+      // is charged once at its own rate, never once per parameter.
       let rate = 0;
-      if (t.name && t.name.toLowerCase() === 'hemoglobin') {
-        // Authoritative price for Hemoglobin is ₹500 as approved
-        rate = 500;
-      } else if (t.rate !== undefined && t.rate !== null && Number(t.rate) > 0) {
+      if (t.rate !== undefined && t.rate !== null && Number(t.rate) > 0) {
         rate = Number(t.rate);
       } else if (Array.isArray(t.parameters) && t.parameters.length > 0) {
         const paramRate = t.parameters.find(
@@ -1220,4 +1246,5 @@ module.exports = {
   requestDocument,
   updateReport,
   reorderReportItems,
+  resolveEmbeddedDefinition,
 };

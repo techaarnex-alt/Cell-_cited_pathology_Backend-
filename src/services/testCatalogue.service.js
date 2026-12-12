@@ -35,6 +35,20 @@ const normaliseCategory = (value) => String(value || 'Others').trim().toLowerCas
 const sourceId = (record) => String(record?.id || record?._id || '');
 const isScopedRecord = (record, laboratoryId) => !laboratoryId ||
   !record?.laboratoryId || String(record.laboratoryId) === String(laboratoryId);
+const recordCodes = (record) => [record?.code, record?.testCode]
+  .map((value) => String(value || '').trim().toLowerCase())
+  .filter(Boolean);
+const recordReferenceIds = (record) => [
+  record?.id,
+  record?._id,
+  record?.testId,
+  record?.masterTestId,
+  record?.sourceTestId,
+].map(referenceId).filter(Boolean);
+const recordIdentityKeys = (record) => [
+  ...recordReferenceIds(record).map((value) => `id:${value}`),
+  ...recordCodes(record).map((value) => `code:${value}`),
+];
 
 const categoryOrderFor = (category, groups) => {
   const group = groups.find((item) => normaliseCategory(item.name) === normaliseCategory(category));
@@ -45,7 +59,7 @@ const categoryOrderFor = (category, groups) => {
 
 const nestedCatalogueTests = (groups, laboratoryId) => {
   const tests = [];
-  const seen = new Set();
+  const seenIdentities = new Set();
 
   groups
     .filter((group) => isScopedRecord(group, laboratoryId))
@@ -54,11 +68,16 @@ const nestedCatalogueTests = (groups, laboratoryId) => {
       const addEmbeddedRecord = (test, index, source) => {
         if (!test) return;
         const id = sourceId(test);
-        const key = id ? `${source}:${id}` : `${source}:${String(group._id)}:${normaliseCategory(test.name)}:${index}`;
-        if (seen.has(key)) return;
-        seen.add(key);
+        const identityKeys = recordIdentityKeys(test);
+        const key = id ? `id:${id}` : `${source}:${String(group._id)}:${index}`;
+        if (identityKeys.some((identity) => seenIdentities.has(identity)) || seenIdentities.has(key)) return;
+        identityKeys.forEach((identity) => seenIdentities.add(identity));
+        seenIdentities.add(key);
 
         const parameters = Array.isArray(test.parameters) ? test.parameters : [];
+        // A panel shell with no stored parameter definitions cannot produce a
+        // correct Result Entry. Its matching rich service remains canonical.
+        if (source === 'panel' && parameters.length === 0) return;
         tests.push({
           ...test,
           id: id || key,
@@ -83,11 +102,12 @@ const nestedCatalogueTests = (groups, laboratoryId) => {
   return tests;
 };
 
-const standaloneCatalogueTests = (records, groups, nestedIds) => {
+const standaloneCatalogueTests = (records, groups, embeddedIds) => {
   const seen = new Set();
   return records.reduce((tests, test, index) => {
     const id = String(test._id || test.id || '');
-    if (!id || nestedIds.has(id) || seen.has(id)) return tests;
+    const identityKeys = recordIdentityKeys(test);
+    if (!id || identityKeys.some((identity) => embeddedIds.has(identity)) || seen.has(id)) return tests;
     seen.add(id);
 
     // A standalone Test document is already a bookable record. Do not invent
@@ -115,9 +135,20 @@ const standaloneCatalogueTests = (records, groups, nestedIds) => {
 };
 
 const catalogueRows = (groups, standaloneTests, laboratoryId) => {
-  const nested = nestedCatalogueTests(groups, laboratoryId);
-  const nestedIds = new Set(nested.map((test) => test.id));
-  return [...nested, ...standaloneCatalogueTests(standaloneTests, groups, nestedIds)];
+  const embedded = nestedCatalogueTests(groups, laboratoryId);
+  const embeddedIds = new Set();
+
+  // A master Test referenced by an embedded service parameter is metadata for
+  // that service, not a second bookable row. Keep the document untouched and
+  // available by ID, but do not display it again in the booking catalogue.
+  embedded.forEach((test) => {
+    recordIdentityKeys(test).forEach((identity) => embeddedIds.add(identity));
+    (test.parameters || []).forEach((parameter) => {
+      recordIdentityKeys(parameter).forEach((identity) => embeddedIds.add(identity));
+    });
+  });
+
+  return [...embedded, ...standaloneCatalogueTests(standaloneTests, groups, embeddedIds)];
 };
 
 /**
@@ -286,10 +317,16 @@ const getTestById = async (laboratoryId, testId) => {
     const panel = !nestedTest && Array.isArray(group.panels)
       ? group.panels.find((item) => String(item.id || item._id) === String(testId))
       : null;
+    const canonicalNestedTest = panel && (!Array.isArray(panel.parameters) || panel.parameters.length === 0)
+      ? tests.find((item) => {
+        const panelKeys = new Set(recordIdentityKeys(panel));
+        return recordIdentityKeys(item).some((identity) => panelKeys.has(identity));
+      })
+      : null;
     if (nestedTest || panel) {
-      foundTest = nestedTest || panel;
+      foundTest = nestedTest || canonicalNestedTest || panel;
       foundGroup = group;
-      foundSource = panel ? 'panel' : 'nested';
+      foundSource = panel && !canonicalNestedTest ? 'panel' : 'nested';
       break;
     }
   }
