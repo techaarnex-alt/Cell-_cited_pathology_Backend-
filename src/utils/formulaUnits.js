@@ -16,7 +16,8 @@ const aliases = {
   'gm/dl': 'g/dl', 'gm%': 'g/dl', 'g%': 'g/dl',
   'iu/l': 'u/l', 'units/l': 'u/l', 'mcg/dl': 'ug/dl',
   'ml/min/1.73m^2': 'ml/min/1.73m2',
-  'sec': 's', 'seconds': 's', 'years': 'years',
+  'sec': 's', 'seconds': 's', 'secs': 's', 'sec.': 's', 'second': 's', 'years': 'years',
+  '10^9/l': 'x103/ul', 'x10^9/l': 'x103/ul', '109/l': 'x103/ul', 'x109/l': 'x103/ul',
   'percent': '%', 'percentage': '%', 'ratio': '',
 };
 const massConcentration = { 'mg/l': 1, 'mg/dl': 10, 'g/l': 1000, 'g/dl': 10000 };

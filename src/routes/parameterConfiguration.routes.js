@@ -76,7 +76,9 @@ const resolveTarget = async (req, session) => {
 
 const handle = (fn) => catchAsync(async (req, res) => {
   if (!req.laboratoryId) throw ApiError.forbidden('Laboratory context is required.');
-  const key = { laboratoryId: req.laboratoryId, testId: req.params.testId, parameterId: req.params.paramId };
+  const parameterOnly = req.query.scope === 'parameter';
+  if (parameterOnly && req.params.paramId === 'primary') throw ApiError.badRequest('Select a specific parameter.');
+  const key = { laboratoryId: req.laboratoryId, testId: parameterOnly ? null : req.params.testId, parameterId: req.params.paramId };
   try {
     return sendSuccess(res, 200, 'Parameter configuration', await fn(req, key));
   } catch (error) {
@@ -271,6 +273,9 @@ async function validateFormula(req, assignment, target, session) {
     if (!dep) throw ApiError.badRequest('Unknown formula variable.');
     if (binding.constant !== undefined) {
       if (dep.source !== 'constant' || binding.sourceType || binding.parameterId || binding.masterTestId || binding.sourceTestId) throw ApiError.badRequest('This dependency requires a measured input.');
+      if (['meanNormalPT', 'isi'].includes(dep.variable) && !(binding.constant > 0)) {
+        throw ApiError.badRequest('MNPT and ISI must be positive.');
+      }
       continue;
     }
     if (dep.source === 'constant') throw ApiError.badRequest('Supply an approved method constant.');
@@ -335,12 +340,12 @@ router.post('/approve-config', authorize(ROLES.PATHOLOGIST, ROLES.ADMINISTRATOR)
     await validateFormula(req, draft.formula, target, session);
     const peers = await Configuration.find({ laboratoryId: req.laboratoryId, 'approved.formula': { $ne: null } }).session(session).lean();
     const keyFor = (testId, parameterId) => JSON.stringify([testId, parameterId]);
-    const root = keyFor(req.params.testId, req.params.paramId);
+    const root = keyFor(config.testId, req.params.paramId);
     const edges = (testId, bindings) => bindings.flatMap((binding) => binding.parameterId
       ? [keyFor(binding.sourceType === 'cross-service' ? binding.sourceTestId : testId, binding.parameterId)] : []);
     const graph = new Map(peers.map((peer) =>
       [keyFor(peer.testId, peer.parameterId), edges(peer.testId, peer.approved?.formula?.bindings || [])]));
-    graph.set(root, edges(req.params.testId, draft.formula.bindings));
+    graph.set(root, edges(config.testId, draft.formula.bindings));
     const visiting = new Set();
     const complete = new Set();
     const visit = (id) => {

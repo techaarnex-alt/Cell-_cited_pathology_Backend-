@@ -42,7 +42,7 @@ const automaticFormulaAssignment = (row, rows, entries) => {
       variable: dependency.variable,
       sourceType: 'local',
       parameterId: String(candidate.parameterDefId),
-      sourceName: candidate.testNameSnapshot,
+      sourceName: candidate.testNameSnapshot.trim(),
       sourceUnit: candidate.unitSnapshot || '',
     });
   }
@@ -56,7 +56,11 @@ const automaticFormulaAssignment = (row, rows, entries) => {
 
 async function snapshotConfigurations(laboratoryId, rows, session, { formulasOnly = false, refreshStale = false } = {}) {
   const configs = await ParameterConfiguration.find({
-    laboratoryId, testId: { $in: rows.flatMap((row) => [row.bookableTestId, row.testId].filter(Boolean).map(String)) }, approved: { $exists: true },
+    laboratoryId, approved: { $ne: null },
+    $or: [
+      { testId: { $in: rows.flatMap((row) => [row.bookableTestId, row.testId].filter(Boolean).map(String)) } },
+      { testId: null, parameterId: { $in: rows.map((row) => referenceId(row.parameterDefId)).filter((id) => id && id !== 'primary') } },
+    ],
   }).session(session).lean();
   const byId = new Map(configs.map((config) => [JSON.stringify([config.testId, config.parameterId]), config.approved]));
   const configuredFormulaIds = configs.map((config) => config.approved.formula?.formulaId).filter(Boolean);
@@ -69,8 +73,11 @@ async function snapshotConfigurations(laboratoryId, rows, session, { formulasOnl
   let applied = 0;
   for (const row of rows) {
     if (formulasOnly && String(row.value ?? '').trim() !== '') continue;
-    const config = byId.get(JSON.stringify([row.bookableTestId, row.parameterDefId || 'primary'])) ||
-      (row.parameterDefId === row.bookableTestId ? byId.get(JSON.stringify([row.bookableTestId, 'primary'])) : null);
+    const parameter = referenceId(row.parameterDefId) || 'primary';
+    const service = referenceId(row.bookableTestId);
+    const config = byId.get(JSON.stringify([service, parameter])) ||
+      (parameter === service && byId.get(JSON.stringify([service, 'primary']))) ||
+      (parameter !== 'primary' && byId.get(JSON.stringify([null, parameter])));
     const inherited = row.testId && byId.get(JSON.stringify([String(row.testId), 'primary']));
     const result = config?.result || (inherited?.result?.control !== 'calculated' ? inherited?.result : undefined);
     const automaticAssignment = !config?.formula && !result
@@ -107,7 +114,13 @@ async function snapshotConfigurations(laboratoryId, rows, session, { formulasOnl
     if (assignment) {
       row.formulaSnapshot = { ...assignment, definition: version?.definition,
         disabled: !active, automatic: Boolean(automaticAssignment) };
-      if (version && !row.unitSnapshot?.trim()) row.unitSnapshot = version.definition.outputUnit;
+      const key = formula?.key?.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (active && key === 'pct') {
+        row.unitSnapshot = '%';
+        row.formulaSnapshot.outputDecimalPlaces = 3;
+      } else if (active && key === 'plcc') {
+        row.unitSnapshot = 'thou/mm³';
+      } else if (version && !row.unitSnapshot?.trim()) row.unitSnapshot = version.definition.outputUnit;
     }
   }
   return applied;
@@ -182,7 +195,7 @@ async function getFormulaPreviews(laboratoryId, rows) {
       { laboratoryId: null, status: 'draft', approvalStatus: 'pending', isActive: false, expression: { $type: 'string' } }],
   }).lean();
   const configurations = await ParameterConfiguration.find({ laboratoryId,
-    testId: { $in: candidates.map((row) => row.bookableTestId).filter(Boolean) },
+    testId: { $in: [null, ...candidates.map((row) => row.bookableTestId).filter(Boolean)] },
   }).lean();
   const { adaptFormula } = require('./labSeed.service');
   const byKey = new Map();
@@ -201,7 +214,9 @@ async function getFormulaPreviews(laboratoryId, rows) {
     if (!match) continue;
     const { record, version, definition } = match;
     const config = configurations.find((item) => item.testId === row.bookableTestId &&
-      item.parameterId === (row.parameterDefId || 'primary'));
+      item.parameterId === (row.parameterDefId || 'primary')) ||
+      configurations.find((item) => item.testId == null && item.parameterId !== 'primary' &&
+        item.parameterId === referenceId(row.parameterDefId));
     const active = version?.approvedAt && version.number === record.activeVersion;
     const assignmentMessage = !active ? 'Approve and enable this formula in Formula Management.'
       : !config?.draft?.formula ? 'Assign this formula to this parameter and approve the configuration.'

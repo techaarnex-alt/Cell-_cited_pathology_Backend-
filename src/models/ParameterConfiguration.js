@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 
 const schema = new mongoose.Schema({
   laboratoryId: { type: mongoose.Schema.Types.ObjectId, required: true },
-  testId: { type: String, required: true },
+  testId: { type: String, default: null, required() { return this.parameterId === 'primary'; } },
   parameterId: { type: String, required: true },
   draft: Object,
   approved: Object,

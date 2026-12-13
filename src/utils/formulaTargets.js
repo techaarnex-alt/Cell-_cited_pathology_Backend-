@@ -9,7 +9,9 @@ const aliases = {
   amc: ['Absolute Monocyte Count'],
   abc: ['Absolute Basophil Count'],
   nlr: ['Neutrophil Lymphocyte Ratio', 'Neutrophil to Lymphocyte Ratio'],
-  inr: ['International Normalized Ratio', 'International Normalised Ratio'],
+  inr: ['International Normalized Ratio', 'International Normalised Ratio', 'International Normalized Ratio INR', 'International Normalised Ratio INR'],
+  pct: ['PCT', 'Plateletcrit', 'Plateletcrit PCT', 'PCT Plateletcrit', 'Thrombocrit'],
+  plcc: ['P-LCC', 'Platelet Large Cell Count', 'Platelet Large Cell Count P-LCC', 'P-LCC Platelet Large Cell Count'],
   globulin: ['Serum Globulin'],
   'indirect-bilirubin': ['Bilirubin Indirect'],
   'ag-ratio': ['A/G Ratio', 'Albumin Globulin Ratio'],
@@ -37,7 +39,7 @@ function matchFormulaTarget(name, entries) {
   const target = normalize(name);
   if (!target || /^(?:directldl|ldldirect)|(?:measured|direct)$/.test(target)) return null;
   const matches = entries.filter(({ key, definition }) => {
-    const names = key === 'ldl' ? aliases.ldl : [key, definition.name, ...(aliases[key] || [])];
+    const names = key === 'ldl' ? aliases.ldl : [key, definition.name, ...(aliases[key] || aliases[normalize(key)] || [])];
     return names.some((candidate) => normalize(candidate) === target);
   });
   return matches.length === 1 ? matches[0] : null;
