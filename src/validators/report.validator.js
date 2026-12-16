@@ -46,6 +46,9 @@ const finalizeReportSchema = Joi.object({
   items: Joi.array().items(resultItemSchema).default([]),
   expectedVersion: Joi.number().integer(),
   reportedOn: Joi.string().trim().allow(''),
+  // Explicit opt-in: required manual observations remain mandatory unless a
+  // pathologist/administrator deliberately finalises a partial result.
+  allowPartial: Joi.boolean().default(false),
 });
 
 const reopenReportSchema = Joi.object({

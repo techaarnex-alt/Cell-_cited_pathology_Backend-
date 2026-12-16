@@ -1031,10 +1031,15 @@ const finalizeReport = async (laboratoryId, reportId, data = {}, actor = null, r
   if (optionalUnresolved.some((item) => !String(item.remark ?? '').trim())) {
     throw ApiError.badRequest('Record a reason in the remarks for each unresolved optional calculation before finalizing.');
   }
-  const missingItems = report.items.filter((item) => !item.optional && !String(item.value ?? '').trim());
-  if (missingItems.length > 0) {
-    const missingNames = missingItems.map((item) => item.testNameSnapshot);
-    const calculationIssues = missingItems.filter((item) => item.formulaSnapshot || item.resultConfig?.control === 'calculated')
+  // Keep every booked item on the report.  The IDs below are a final-output
+  // selection only, so a reopened report always has all original rows.
+  const hasObservedValue = (item) => item.value !== null && item.value !== undefined && String(item.value).trim() !== '';
+  const missingItems = report.items.filter((item) => !item.optional && !hasObservedValue(item));
+  const missingFormulaItems = missingItems.filter((item) => item.formulaSnapshot || item.resultConfig?.control === 'calculated');
+  const missingManualItems = missingItems.filter((item) => !(item.formulaSnapshot || item.resultConfig?.control === 'calculated'));
+  if (missingFormulaItems.length > 0) {
+    const missingNames = missingFormulaItems.map((item) => item.testNameSnapshot);
+    const calculationIssues = missingFormulaItems
       .map((item) => item.testNameSnapshot + ' (' + (item.calculation?.message || 'Approved calculation is unavailable') + ')');
     throw new ApiError(
       400,
@@ -1044,8 +1049,27 @@ const finalizeReport = async (laboratoryId, reportId, data = {}, actor = null, r
       { missingTests: missingNames }
     );
   }
+  const includedItems = report.items.filter(hasObservedValue);
+  if (!includedItems.length) {
+    throw new ApiError(
+      400,
+      'Cannot finalize report: Enter at least one observed result.',
+      ERROR_CODES.INCOMPLETE_REPORT
+    );
+  }
+  if (missingManualItems.length > 0 && !data.allowPartial) {
+    const missingNames = missingManualItems.map((item) => item.testNameSnapshot);
+    throw new ApiError(
+      400,
+      `Cannot finalize report: Missing required results for ${missingNames.join(', ')}.`,
+      ERROR_CODES.INCOMPLETE_REPORT,
+      { missingTests: missingNames }
+    );
+  }
 
   report.$where = { status: report.status };
+  report.isPartial = missingManualItems.length > 0;
+  report.includedResultItemIds = includedItems.map((item) => item._id);
   report.status = REPORT_STATUS.FINAL;
   report.finalisedAt = new Date();
   report.finalisedBy = actor?._id || null;
@@ -1099,6 +1123,7 @@ const reopenReport = async (laboratoryId, reportId, { reason }, actor = null, re
   report.finalizedRevisions.push({
     version: report.version, reportedOn: report.reportedOn, finalisedAt: report.finalisedAt,
     finalisedBy: report.finalisedBy, items: report.items.map((item) => item.toObject()), calculationInputs: report.calculationInputs,
+    isPartial: report.isPartial, includedResultItemIds: report.includedResultItemIds,
   });
   report.reopenedAt = new Date();
   report.reopenedBy = actor?._id || null;
