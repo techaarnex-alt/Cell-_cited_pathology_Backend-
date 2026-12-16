@@ -1028,18 +1028,14 @@ const finalizeReport = async (laboratoryId, reportId, data = {}, actor = null, r
   hydrateCompatibleSpecimenContexts(report, actorObjectIdFor(actor, report, laboratoryId));
   applyObservations(report, data.items || [], actor);
   const optionalUnresolved = report.items.filter((item) => item.optional && item.formulaSnapshot && !String(item.value ?? '').trim());
-  if (optionalUnresolved.some((item) => !String(item.remark ?? '').trim())) {
+  const partial = data.allowPartial === true;
+  if (!partial && optionalUnresolved.some((item) => !String(item.remark ?? '').trim())) {
     throw ApiError.badRequest('Record a reason in the remarks for each unresolved optional calculation before finalizing.');
   }
-  // Keep every booked item on the report.  The IDs below are a final-output
-  // selection only, so a reopened report always has all original rows.
-  const hasObservedValue = (item) => item.value !== null && item.value !== undefined && String(item.value).trim() !== '';
-  const missingItems = report.items.filter((item) => !item.optional && !hasObservedValue(item));
-  const missingFormulaItems = missingItems.filter((item) => item.formulaSnapshot || item.resultConfig?.control === 'calculated');
-  const missingManualItems = missingItems.filter((item) => !(item.formulaSnapshot || item.resultConfig?.control === 'calculated'));
-  if (missingFormulaItems.length > 0) {
-    const missingNames = missingFormulaItems.map((item) => item.testNameSnapshot);
-    const calculationIssues = missingFormulaItems
+  const missingItems = report.items.filter((item) => !item.optional && !String(item.value ?? '').trim());
+  if (!partial && missingItems.length > 0) {
+    const missingNames = missingItems.map((item) => item.testNameSnapshot);
+    const calculationIssues = missingItems.filter((item) => item.formulaSnapshot || item.resultConfig?.control === 'calculated')
       .map((item) => item.testNameSnapshot + ' (' + (item.calculation?.message || 'Approved calculation is unavailable') + ')');
     throw new ApiError(
       400,
@@ -1049,27 +1045,30 @@ const finalizeReport = async (laboratoryId, reportId, data = {}, actor = null, r
       { missingTests: missingNames }
     );
   }
-  const includedItems = report.items.filter(hasObservedValue);
-  if (!includedItems.length) {
-    throw new ApiError(
-      400,
-      'Cannot finalize report: Enter at least one observed result.',
-      ERROR_CODES.INCOMPLETE_REPORT
-    );
-  }
-  if (missingManualItems.length > 0 && !data.allowPartial) {
-    const missingNames = missingManualItems.map((item) => item.testNameSnapshot);
-    throw new ApiError(
-      400,
-      `Cannot finalize report: Missing required results for ${missingNames.join(', ')}.`,
-      ERROR_CODES.INCOMPLETE_REPORT,
-      { missingTests: missingNames }
-    );
-  }
 
+  // Keep booked rows intact for billing and later corrections.
+  const included = partial ? report.items.filter((item) =>
+    String(item.value ?? '').trim() &&
+    (!(item.formulaSnapshot || item.resultConfig?.control === 'calculated') ||
+      item.calculation?.status === 'OVERRIDDEN')) : [];
+  const matrixPrefix = 'CCPL-WIDAL-V1:';
+  const matrixRows = included.filter((item) => String(item.value).startsWith(matrixPrefix)).map((item) => {
+    try {
+      const row = JSON.parse(item.value.slice(matrixPrefix.length));
+      return { result: row.result, cells: Object.values(row.dilutions) };
+    } catch {
+      throw ApiError.badRequest('Invalid Widal result format.');
+    }
+  });
+  if (partial && included.length === matrixRows.length &&
+      !matrixRows.some(({ result, cells }) => result || cells.some(Boolean))) {
+    throw ApiError.badRequest('Enter at least one result before finalising a partial report.', ERROR_CODES.INCOMPLETE_REPORT);
+  }
+  // A structured result can have unfilled cells even when every row has a value.
+  report.isPartial = partial && (included.length < report.items.length ||
+    matrixRows.some(({ result, cells }) => !result || cells.length !== 6 || !cells.every(Boolean)));
+  report.includedResultItemIds = report.isPartial ? included.map((item) => item._id) : [];
   report.$where = { status: report.status };
-  report.isPartial = missingManualItems.length > 0;
-  report.includedResultItemIds = includedItems.map((item) => item._id);
   report.status = REPORT_STATUS.FINAL;
   report.finalisedAt = new Date();
   report.finalisedBy = actor?._id || null;
@@ -1121,10 +1120,12 @@ const reopenReport = async (laboratoryId, reportId, { reason }, actor = null, re
 
   report.status = REPORT_STATUS.DRAFT;
   report.finalizedRevisions.push({
+    isPartial: report.isPartial, includedResultItemIds: [...report.includedResultItemIds],
     version: report.version, reportedOn: report.reportedOn, finalisedAt: report.finalisedAt,
     finalisedBy: report.finalisedBy, items: report.items.map((item) => item.toObject()), calculationInputs: report.calculationInputs,
-    isPartial: report.isPartial, includedResultItemIds: report.includedResultItemIds,
   });
+  report.isPartial = false;
+  report.includedResultItemIds = [];
   report.reopenedAt = new Date();
   report.reopenedBy = actor?._id || null;
   report.reopenReason = reason.trim();

@@ -100,16 +100,8 @@ const reportSchema = new mongoose.Schema(
       default: [],
     },
     items: [reportItemSchema],
-    // A finalised partial report keeps every booked item above.  This list only
-    // records which existing item IDs were included in that particular result.
-    isPartial: {
-      type: Boolean,
-      default: false,
-    },
-    includedResultItemIds: {
-      type: [mongoose.Schema.Types.ObjectId],
-      default: [],
-    },
+    isPartial: { type: Boolean, default: false },
+    includedResultItemIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
     calculationInputs: {
       type: [new mongoose.Schema({
         outputItemId: { type: mongoose.Schema.Types.ObjectId, required: true },
